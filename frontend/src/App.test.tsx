@@ -256,6 +256,24 @@ describe('organização das telas de estudo', () => {
     expect(await screen.findByRole('heading', { name: 'Nenhuma prova enviada' })).toBeTruthy()
   })
 
+  it('filtra o acervo pelo campo do cabeçalho e oferece importação sem resultados', async () => {
+    render(<App />)
+    await openProject()
+    const home = within(screen.getByRole('region', { name: 'Como você quer estudar?' }))
+    fireEvent.click(home.getByRole('button', { name: 'Acervo oficial' }))
+
+    const intro = within(screen.getByRole('region', { name: 'Escolha seu vestibular' }))
+    const institutions = within(screen.getByRole('region', { name: 'Instituições' }))
+    const search = intro.getByRole('searchbox', { name: 'Buscar instituição' })
+    fireEvent.change(search, { target: { value: 'Sao Paulo' } })
+    expect(await institutions.findByRole('button', { name: /Fuvest/ })).toBeTruthy()
+
+    fireEvent.change(search, { target: { value: 'Universidade Teste' } })
+    expect(institutions.getByRole('heading', { name: 'Nenhum vestibular encontrado' })).toBeTruthy()
+    fireEvent.click(institutions.getByRole('button', { name: 'Adicionar Universidade Teste' }))
+    expect(screen.getByRole('dialog', { name: 'Adicionar Universidade Teste' })).toBeTruthy()
+  })
+
   it('mantém o arquivo selecionado em caso de falha e confirma o envio bem-sucedido', async () => {
     const saved: PaperReport = {
       ...report,

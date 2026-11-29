@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  BarChart3, ChevronDown, CloudDownload, Compass, FolderOpen, GraduationCap, LibraryBig,
+  ArrowRight, BarChart3, ChevronDown, CloudDownload, Compass, FolderOpen, GraduationCap, LibraryBig,
   ListChecks, Moon, PanelLeftClose, PanelLeftOpen, Search, Sun, Upload,
 } from 'lucide-react'
 import { examPath, sendJson, useRequest } from './api'
@@ -183,31 +183,40 @@ export function App() {
         {view === 'inicio' && project && <ProjectHome
           onOfficial={() => show('escolha')} onUpload={() => show('enviadas')} />}
         {view === 'enviadas' && project && <ProjectPapers key={project.id} projectId={project.id} origin="uploads" />}
-        {view === 'escolha' && <>
-          <section className="welcome">
+        {view === 'escolha' && <div className="catalog-view">
+          <section className="welcome" aria-labelledby="catalog-title">
             <div className="welcome-text">
-              <p className="eyebrow"><GraduationCap size={17} /> ESTUDO PARA VESTIBULAR</p>
-              <h1>Escolha seu vestibular</h1>
-              <p>Veja os conteúdos que mais aparecem nas provas oficiais e defina o que estudar primeiro.</p>
+              <h1 id="catalog-title">Escolha seu vestibular</h1>
+              <p>Consulte as provas oficiais e descubra quais conteúdos priorizar.</p>
+              <label className="catalog-search">
+                <span>Buscar instituição</span>
+                <span className="search">
+                  <Search size={19} aria-hidden="true" />
+                  <input type="search" value={search} onChange={event => setSearch(event.target.value)}
+                    placeholder="Ex. Fuvest ou PUC-SP" />
+                </span>
+              </label>
             </div>
             <div aria-hidden="true" className="compass-art"><img src={brandMark} alt="" /></div>
           </section>
-          <section className="catalog">
-            <div className="section-head"><div><h2>Instituições</h2><p>Busque por vestibular, instituição ou banca.</p></div>
-              <label className="search"><Search size={19} /><input type="search" value={search}
-                onChange={event => setSearch(event.target.value)} aria-label="Buscar instituição" placeholder="Digite o nome da instituição" /></label>
-            </div>
+          <section className="catalog" aria-labelledby="institutions-title">
+            <div className="section-head"><h2 id="institutions-title">Instituições</h2></div>
             {selectionError && <p className="error" role="alert">{selectionError}</p>}
             {catalog.data ? matches.length ? <div className="exam-grid">{matches.map(item => <button key={item.slug}
-              className="exam-card" disabled={selecting} onClick={() => void choose(item)}>
-              <span className="exam-icon"><GraduationCap size={25} /></span>
-              <strong>{item.name}</strong><span>{item.institution}</span><small>{item.board}</small>
+              type="button" className="exam-card" disabled={selecting} onClick={() => void choose(item)}>
+              <span className="exam-card-top" aria-hidden="true">
+                <span className="exam-icon"><GraduationCap size={22} /></span>
+                <ArrowRight size={17} />
+              </span>
+              <strong>{item.name}</strong>
+              <span className="exam-institution">{item.institution}</span>
+              <small>{item.board}</small>
             </button>)}</div> : <Empty>
               <h3>Nenhum vestibular encontrado</h3><p>Adicione a instituição com o catálogo de provas oficiais.</p>
               <button className="button primary" onClick={() => setAdding(true)}>{search.trim() ? 'Adicionar ' + search.trim() : 'Adicionar instituição'}</button>
             </Empty> : <Loading error={catalog.error} retry={catalog.retry} />}
           </section>
-        </>}
+        </div>}
         {studyView && <>
           {study ? <>
             {view === 'ranking' && <Ranking study={study} subject={subject} onTopic={openTopic} />}
