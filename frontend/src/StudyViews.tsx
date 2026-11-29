@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useRef, useState, useSyncExternalStore } from 'react'
+import type { RefObject } from 'react'
 import { BookOpen, CalendarDays, ChevronRight, ClipboardList, FileQuestion, FileText } from 'lucide-react'
 import { Empty, External } from './Dialogs'
 import { Tooltip } from './Tooltip'
@@ -15,9 +16,44 @@ const priorities: { id: Priority; title: string; detail: string }[] = [
 ]
 const percent = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 })
 const topicsPerPage = 15
+const planTopicsPerPage = 6
+const tallPlanViewport = '(min-width: 1100px) and (min-height: 820px)'
+
+function getPlanPageSize() {
+  return window.matchMedia?.(tallPlanViewport).matches ? 10 : planTopicsPerPage
+}
+
+function subscribeToPlanPageSize(onChange: () => void) {
+  const viewport = window.matchMedia?.(tallPlanViewport)
+  viewport?.addEventListener('change', onChange)
+  return () => viewport?.removeEventListener('change', onChange)
+}
+
+function StudyPagination({ label, page, pageCount, start, onPage }: {
+  label: string; page: number; pageCount: number
+  start: RefObject<HTMLElement | null>; onPage: (page: number) => void
+}) {
+  if (pageCount <= 1) return null
+
+  function goToPage(nextPage: number) {
+    onPage(nextPage)
+    const heading = start.current
+    heading?.focus({ preventScroll: true })
+    heading?.scrollIntoView?.({ block: 'start' })
+  }
+
+  return <div className="table-pagination study-pagination" role="group" aria-label={label}>
+    <button type="button" className="button" disabled={page === 1}
+      onClick={() => goToPage(page - 1)}>Anterior</button>
+    <span role="status">Página {page} de {pageCount}</span>
+    <button type="button" className="button" disabled={page === pageCount}
+      onClick={() => goToPage(page + 1)}>Próxima</button>
+  </div>
+}
 
 export function Ranking({ study, subject, onTopic }: { study: Study; subject: string; onTopic: (topic: Topic) => void }) {
   const [page, setPage] = useState(1)
+  const start = useRef<HTMLHeadingElement>(null)
   const pageCount = Math.max(1, Math.ceil(study.topics.length / topicsPerPage))
   const currentPage = Math.min(page, pageCount)
   const offset = (currentPage - 1) * topicsPerPage
@@ -36,16 +72,10 @@ export function Ranking({ study, subject, onTopic }: { study: Study; subject: st
         {study.exam.note && <p>{study.exam.note}</p>}
       </div></aside>}
     <section className="panel">
-      <div className="panel-head"><div><h2>Ranking de conteúdos</h2>
-        <p>Questões do conteúdo ÷ total catalogado da matéria no recorte.</p></div>
-        {pageCount > 1 && <div className="table-pagination" role="group" aria-label="Paginação do ranking">
-          <button className="button" disabled={currentPage === 1}
-            onClick={() => setPage(currentPage - 1)}>Anterior</button>
-          <span role="status">Página {currentPage} de {pageCount}</span>
-          <button className="button" disabled={currentPage === pageCount}
-            onClick={() => setPage(currentPage + 1)}>Próxima</button>
-        </div>}
-      </div>
+      <div className="panel-head"><div>
+        <h2 className="pagination-start" ref={start} tabIndex={-1}>Ranking de conteúdos</h2>
+        <p>Questões do conteúdo ÷ total catalogado da matéria no recorte.</p>
+      </div></div>
       {topics.length ? <div className="table-wrap"><table>
         <thead><tr><th scope="col">Conteúdo</th><th scope="col">Frequência</th><th scope="col">Anos</th><th scope="col">Tendência</th><th scope="col">Questões</th></tr></thead>
         <tbody>{topics.map((topic, index) => <tr key={topic.subject + ':' + topic.name}>
@@ -62,25 +92,45 @@ export function Ranking({ study, subject, onTopic }: { study: Study; subject: st
           </Tooltip></td>
         </tr>)}</tbody>
       </table></div> : <Empty>O catálogo ainda não tem conteúdos classificados neste recorte.</Empty>}
+      <StudyPagination label="Paginação do ranking" page={currentPage} pageCount={pageCount} start={start} onPage={setPage} />
     </section>
   </>
 }
 
 export function Plan({ study, onTopic }: { study: Study; onTopic: (topic: Topic) => void }) {
+  const [pageStart, setPageStart] = useState(0)
+  const pageSize = useSyncExternalStore(subscribeToPlanPageSize, getPlanPageSize)
+  const start = useRef<HTMLElement>(null)
   if (!study.topics.length) return <Empty>O plano aparece quando houver temas classificados neste recorte.</Empty>
-  return <div className="plan-grid">{priorities.map(({ id, title, detail }, index) => {
-    const topics = study.topics.filter(topic => topic.priority === id)
-    return <section className="panel plan-card" key={id}>
-      <span className={'step step-' + index}>{index + 1}</span><h2>{title}</h2><p>{detail}</p>
-      {topics.length ? <div className="plan-list">{topics.map(topic => <Tooltip
-        key={topic.subject + ':' + topic.name} text="Abrir as questões que cobram este conteúdo">
-        <button onClick={() => onTopic(topic)}>
-          <span><strong>{topic.name}</strong><small>{topic.subject}</small></span>
-          <span>{percent.format(topic.percentage)}%</span><ChevronRight size={16} />
-        </button>
-      </Tooltip>)}</div> : <p>Sem conteúdos nesta etapa.</p>}
+  const stages = priorities.map(stage => ({
+    ...stage, topics: study.topics.filter(topic => topic.priority === stage.id),
+  }))
+  const longest = Math.max(...stages.map(stage => stage.topics.length))
+  const pageCount = Math.max(1, Math.ceil(longest / pageSize))
+  const currentPage = Math.min(Math.floor(pageStart / pageSize) + 1, pageCount)
+  const offset = (currentPage - 1) * pageSize
+
+  return <div className="plan-pages">
+    <section className="plan-grid pagination-start" aria-label="Etapas do plano de estudo" ref={start} tabIndex={-1}>
+      {stages.map(({ id, title, detail, topics }, index) => {
+        const visible = topics.slice(offset, offset + pageSize)
+        return <section className="panel plan-card" key={id}>
+          <span className={'step step-' + index}>{index + 1}</span><h2>{title}</h2><p>{detail}</p>
+          {visible.length ? <div className="plan-list">{visible.map(topic => <Tooltip
+            key={topic.subject + ':' + topic.name} text="Abrir as questões que cobram este conteúdo">
+            <button type="button" onClick={() => onTopic(topic)}>
+              <span><strong>{topic.name}</strong><small>{topic.subject}</small></span>
+              <span>{percent.format(topic.percentage)}%</span><ChevronRight size={16} aria-hidden="true" />
+            </button>
+          </Tooltip>)}</div> : <p>{topics.length
+            ? 'Os conteúdos desta etapa estão nas páginas anteriores.'
+            : 'Sem conteúdos nesta etapa.'}</p>}
+        </section>
+      })}
     </section>
-  })}</div>
+    <StudyPagination label="Paginação do plano de estudo" page={currentPage} pageCount={pageCount}
+      start={start} onPage={next => setPageStart((next - 1) * pageSize)} />
+  </div>
 }
 
 export function Archive({ study, onPaper }: { study: Study; onPaper: (paper: Paper) => void }) {
