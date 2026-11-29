@@ -1,4 +1,4 @@
-import { useRef, useState, useSyncExternalStore } from 'react'
+import { useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { RefObject } from 'react'
 import { BookOpen, CalendarDays, ChevronRight, ClipboardList, FileQuestion, FileText } from 'lucide-react'
 import { Empty, External } from './Dialogs'
@@ -98,39 +98,40 @@ export function Ranking({ study, subject, onTopic }: { study: Study; subject: st
 }
 
 export function Plan({ study, onTopic }: { study: Study; onTopic: (topic: Topic) => void }) {
-  const [pageStart, setPageStart] = useState(0)
   const pageSize = useSyncExternalStore(subscribeToPlanPageSize, getPlanPageSize)
-  const start = useRef<HTMLElement>(null)
   if (!study.topics.length) return <Empty>O plano aparece quando houver temas classificados neste recorte.</Empty>
-  const stages = priorities.map(stage => ({
-    ...stage, topics: study.topics.filter(topic => topic.priority === stage.id),
-  }))
-  const longest = Math.max(...stages.map(stage => stage.topics.length))
-  const pageCount = Math.max(1, Math.ceil(longest / pageSize))
+  return <section className="plan-grid" aria-label="Etapas do plano de estudo">
+    {priorities.map(({ id, title, detail }, index) => <PlanStage key={id} index={index}
+      title={title} detail={detail} topics={study.topics.filter(topic => topic.priority === id)}
+      pageSize={pageSize} onTopic={onTopic} />)}
+  </section>
+}
+
+function PlanStage({ index, title, detail, topics, pageSize, onTopic }: {
+  index: number; title: string; detail: string; topics: Topic[]; pageSize: number; onTopic: (topic: Topic) => void
+}) {
+  const [pageStart, setPageStart] = useState(0)
+  const start = useRef<HTMLHeadingElement>(null)
+  const headingId = useId()
+  const pageCount = Math.max(1, Math.ceil(topics.length / pageSize))
   const currentPage = Math.min(Math.floor(pageStart / pageSize) + 1, pageCount)
   const offset = (currentPage - 1) * pageSize
+  const visible = topics.slice(offset, offset + pageSize)
 
-  return <div className="plan-pages">
-    <section className="plan-grid pagination-start" aria-label="Etapas do plano de estudo" ref={start} tabIndex={-1}>
-      {stages.map(({ id, title, detail, topics }, index) => {
-        const visible = topics.slice(offset, offset + pageSize)
-        return <section className="panel plan-card" key={id}>
-          <span className={'step step-' + index}>{index + 1}</span><h2>{title}</h2><p>{detail}</p>
-          {visible.length ? <div className="plan-list">{visible.map(topic => <Tooltip
-            key={topic.subject + ':' + topic.name} text="Abrir as questões que cobram este conteúdo">
-            <button type="button" onClick={() => onTopic(topic)}>
-              <span><strong>{topic.name}</strong><small>{topic.subject}</small></span>
-              <span>{percent.format(topic.percentage)}%</span><ChevronRight size={16} aria-hidden="true" />
-            </button>
-          </Tooltip>)}</div> : <p>{topics.length
-            ? 'Os conteúdos desta etapa estão nas páginas anteriores.'
-            : 'Sem conteúdos nesta etapa.'}</p>}
-        </section>
-      })}
-    </section>
-    <StudyPagination label="Paginação do plano de estudo" page={currentPage} pageCount={pageCount}
+  return <section className="panel plan-card" aria-labelledby={headingId}>
+    <span className={'step step-' + index}>{index + 1}</span>
+    <h2 id={headingId} className="pagination-start" ref={start} tabIndex={-1}>{title}</h2>
+    <p>{detail}</p>
+    {visible.length ? <div className="plan-list">{visible.map(topic => <Tooltip
+      key={topic.subject + ':' + topic.name} text="Abrir as questões que cobram este conteúdo">
+      <button type="button" onClick={() => onTopic(topic)}>
+        <span><strong>{topic.name}</strong><small>{topic.subject}</small></span>
+        <span>{percent.format(topic.percentage)}%</span><ChevronRight size={16} aria-hidden="true" />
+      </button>
+    </Tooltip>)}</div> : <p>Sem conteúdos nesta etapa.</p>}
+    <StudyPagination label={'Paginação da etapa ' + title} page={currentPage} pageCount={pageCount}
       start={start} onPage={next => setPageStart((next - 1) * pageSize)} />
-  </div>
+  </section>
 }
 
 export function Archive({ study, onPaper }: { study: Study; onPaper: (paper: Paper) => void }) {

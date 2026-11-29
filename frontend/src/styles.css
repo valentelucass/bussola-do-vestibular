@@ -189,8 +189,8 @@ tbody tr:hover { background: var(--hover); }
 .paper-title h3 { margin: 2px 0 4px; }
 .paper-title small, .paper-title p { color: var(--muted); font-size: .85rem; }
 .actions { display: flex; gap: 7px; flex-wrap: wrap; }
-.plan-pages .study-pagination { margin-top: var(--layout-gap); padding-inline: 0; }
-.plan-card { min-width: 0; padding: 17px; }
+.plan-card { display: flex; flex-direction: column; min-width: 0; padding: 17px; }
+.plan-card .study-pagination { margin-top: auto; padding: 10px 0 0; }
 .step { display: grid; place-items: center; margin-bottom: 11px; border-radius: 8px; width: 31px; height: 31px; background: var(--accent-soft); color: var(--accent-strong); font-weight: 800; }
 .step-1 { background: #e6f3ee; color: #236149; }
 .step-2 { background: #faeddf; color: #804217; }

@@ -39,31 +39,41 @@ it('coloca a paginação depois da tabela e leva o foco ao início da página se
   expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Ranking de conteúdos' }))
 })
 
-it('pagina as três etapas em conjunto com os controles após o plano', () => {
-  const items = [...topics('Prioridade', 'primeiro', 8), ...topics('Reforço', 'reforco', 2), ...topics('Revisão', 'depois', 7)]
+it('pagina cada etapa de forma independente, com os controles no próprio painel', () => {
+  const items = [...topics('Prioridade', 'primeiro', 8), ...topics('Reforço', 'reforco', 2), ...topics('Revisão', 'depois', 13)]
   const onTopic = vi.fn()
   render(<Plan study={catalog(items)} onTopic={onTopic} />)
 
-  const stages = screen.getByRole('region', { name: 'Etapas do plano de estudo' })
-  const pager = screen.getByRole('group', { name: 'Paginação do plano de estudo' })
-  expect(stages.compareDocumentPosition(pager) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(within(stages).getAllByRole('button')).toHaveLength(14)
-  expect(within(stages).queryByText('Prioridade 7')).toBeNull()
+  const first = within(screen.getByRole('region', { name: 'Estude primeiro' }))
+  const second = within(screen.getByRole('region', { name: 'Reforce em seguida' }))
+  const third = within(screen.getByRole('region', { name: 'Deixe para depois' }))
+  const firstPager = first.getByRole('group', { name: 'Paginação da etapa Estude primeiro' })
+  const thirdPager = third.getByRole('group', { name: 'Paginação da etapa Deixe para depois' })
+  const lastTopic = first.getByRole('button', { name: /Prioridade 6/ })
+  expect(lastTopic.compareDocumentPosition(firstPager) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(second.queryByRole('group')).toBeNull()
 
-  fireEvent.click(within(pager).getByRole('button', { name: 'Próxima' }))
-  expect(within(pager).getByRole('status').textContent).toBe('Página 2 de 2')
-  expect(document.activeElement).toBe(stages)
-  expect(within(stages).getAllByRole('button')).toHaveLength(3)
-  fireEvent.click(within(stages).getByRole('button', { name: /Revisão 7/ }))
-  expect(onTopic).toHaveBeenCalledWith(items.at(-1))
+  fireEvent.click(within(firstPager).getByRole('button', { name: 'Próxima' }))
+  expect(within(firstPager).getByRole('status').textContent).toBe('Página 2 de 2')
+  expect(document.activeElement).toBe(first.getByRole('heading', { name: 'Estude primeiro' }))
+  expect(first.getByText('Prioridade 7')).toBeTruthy()
+  expect(second.getByText('Reforço 1')).toBeTruthy()
+  expect(within(thirdPager).getByRole('status').textContent).toBe('Página 1 de 3')
+  expect(third.getByText('Revisão 1')).toBeTruthy()
 
-  fireEvent.click(within(pager).getByRole('button', { name: 'Anterior' }))
-  expect(within(stages).getByText('Prioridade 1')).toBeTruthy()
+  fireEvent.click(within(thirdPager).getByRole('button', { name: 'Próxima' }))
+  expect(within(thirdPager).getByRole('status').textContent).toBe('Página 2 de 3')
+  fireEvent.click(third.getByRole('button', { name: /Revisão 7/ }))
+  expect(onTopic).toHaveBeenCalledWith(items.find(topic => topic.name === 'Revisão 7'))
+
+  fireEvent.click(within(firstPager).getByRole('button', { name: 'Anterior' }))
+  expect(first.getByText('Prioridade 1')).toBeTruthy()
+  expect(third.getByText('Revisão 7')).toBeTruthy()
 })
 
 it('dispensa a paginação quando o plano cabe em uma página', () => {
   render(<Plan study={catalog(topics('Tema', 'primeiro', 6))} onTopic={vi.fn()} />)
-  expect(screen.queryByRole('group', { name: 'Paginação do plano de estudo' })).toBeNull()
+  expect(screen.queryByRole('group', { name: /Paginação da etapa/ })).toBeNull()
   expect(screen.getAllByRole('button')).toHaveLength(6)
 })
 
@@ -72,11 +82,11 @@ it('mostra mais temas por etapa quando a tela tem largura e altura disponíveis'
   const items = [...topics('Prioridade', 'primeiro', 11), ...topics('Reforço', 'reforco', 11), ...topics('Revisão', 'depois', 11)]
   render(<Plan study={catalog(items)} onTopic={vi.fn()} />)
 
-  const stages = screen.getByRole('region', { name: 'Etapas do plano de estudo' })
-  const pager = screen.getByRole('group', { name: 'Paginação do plano de estudo' })
-  expect(within(stages).getAllByRole('button')).toHaveLength(30)
-  expect(within(stages).queryByText('Prioridade 11')).toBeNull()
+  const first = within(screen.getByRole('region', { name: 'Estude primeiro' }))
+  const pager = first.getByRole('group', { name: 'Paginação da etapa Estude primeiro' })
+  expect(first.getAllByText(/^Prioridade \d+$/)).toHaveLength(10)
+  expect(first.queryByText('Prioridade 11')).toBeNull()
   fireEvent.click(within(pager).getByRole('button', { name: 'Próxima' }))
-  expect(within(stages).getAllByRole('button')).toHaveLength(3)
-  expect(within(stages).getByText('Prioridade 11')).toBeTruthy()
+  expect(first.getAllByText(/^Prioridade \d+$/)).toHaveLength(1)
+  expect(first.getByText('Prioridade 11')).toBeTruthy()
 })

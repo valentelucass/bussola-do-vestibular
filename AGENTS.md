@@ -40,7 +40,7 @@ Estas diretrizes valem para toda interface nova ou alterada, incluindo formulár
 - **Efeito estético-usabilidade, Von Restorff e posição serial.** Use alinhamento e hierarquia para facilitar a leitura. Destaque uma ação principal por contexto. Comece pelo que orienta a decisão e termine com o resultado ou a próxima ação útil. Use os componentes e tokens visuais do projeto.
 - **Doherty, Zeigarnik, gradiente de objetivo e pico-final.** Dê retorno imediato ao interagir, sinalize trabalho em andamento e mostre o que falta quando necessário. Preserve entradas recuperáveis em caso de falha. Informe a conclusão, o resultado e o caminho para continuar. Mostre progresso somente quando houver um estado real para representar.
 - **Tesler e Postel.** Absorva detalhes técnicos no sistema e aceite variações de entrada que possam ser normalizadas sem ambiguidade. Mantenha saídas consistentes. As regras de segurança, validação do backend e compatibilidade de contrato continuam obrigatórias.
-- Pagine listas e tabelas longas. Coloque os controles depois do conteúdo paginado, alinhados à direita no rodapé da lista ou tabela, e oculte-os quando houver apenas uma página. Ao trocar de página, leve a leitura e o foco ao começo do novo conteúdo.
+- Pagine listas e tabelas longas. Coloque os controles depois do conteúdo paginado, alinhados à direita no rodapé da lista ou tabela, e oculte-os quando houver apenas uma página. Listas independentes, como as etapas do Plano de estudo, têm paginação própria. Ao trocar de página, leve a leitura e o foco ao começo do novo conteúdo.
 - Em toda mudança de interface, confira telas largas e estreitas, os dois temas, foco e navegação por teclado. Valide os estados aplicáveis de carregamento, vazio, erro e sucesso.
 
 ## Testes e entrega
