@@ -1,0 +1,42 @@
+
+
+# Mapas gerados pelo Graphify
+graphify-out/
+
+# Dependências, builds e relatórios de teste
+node_modules/
+dist/
+target/
+.vite/
+coverage/
+playwright-report/
+test-results/
+
+# Bancos locais, incluindo WAL, SHM e journals
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+/backend/data/
+
+# Variáveis locais, credenciais e arquivos temporários
+.env
+.env.*
+!.env.example
+!.env.*.example
+auth-tokens/
+*.dpapi
+*.key
+*.p12
+*.pfx
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Estudos de marca mantidos localmente
+/frontend/public/bussola-origami.png
+/frontend/src/assets/bussola-marca-3d.png

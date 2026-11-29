@@ -1,0 +1,5 @@
+workspace = "projetos"
+project = "bussola-do-vestibular"
+
+[capture]
+ignore_paths = ["**/.env", "**/.env.*", "**/*.dpapi", "**/auth-tokens/**", "**/node_modules/**", "**/.venv/**", "**/graphify-out/**"]

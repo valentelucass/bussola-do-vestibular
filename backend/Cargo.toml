@@ -1,0 +1,19 @@
+[package]
+name = "bussola-do-vestibular"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = { version = "0.8", features = ["multipart"] }
+lopdf = { version = "0.38", default-features = false }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
+scraper = "0.24"
+sha2 = "0.10"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+tower-http = { version = "0.6", features = ["fs"] }
+url = "2"
+unicode-normalization = "0.1"

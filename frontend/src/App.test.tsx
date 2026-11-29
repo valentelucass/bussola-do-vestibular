@@ -1,0 +1,245 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { App } from './App'
+import type { Exam, PaperReport, Project, Study } from './api'
+
+const exam: Exam = {
+  slug: 'fuvest',
+  name: 'Fuvest (USP)',
+  institution: 'Universidade de São Paulo',
+  board: 'FUVEST',
+  archive_url: 'https://www.fuvest.br/acervo-vestibular/',
+  note: '',
+}
+
+const study: Study = {
+  exam,
+  papers: [],
+  phases: ['Objetiva', 'Discursiva'],
+  subjects: ['Matemática'],
+  years: [2026],
+  total: 1,
+  expected: 1,
+  classified: 1,
+  topics: [{
+    subject: 'Matemática', name: 'Geometria plana', count: 1, total: 1, percentage: 100,
+    years: [2026], trend: 'insuficiente', priority: 'primeiro',
+  }],
+}
+
+const project: Project = { id: 7, name: 'Vestibulares 2027', exam_slug: null }
+const report: PaperReport = { papers: [], total: 0, classified: 0, topics: [] }
+
+async function fixture(input: string, init?: RequestInit) {
+  if (input === '/api/exams') return Response.json([exam])
+  if (input === '/api/projects' && init?.method === 'POST') {
+    return Response.json({ ...project, ...JSON.parse(String(init.body)) })
+  }
+  if (input === '/api/projects') return Response.json([project])
+  if (input === '/api/projects/7/exam') return Response.json({ ...project, exam_slug: exam.slug })
+  if (input.startsWith('/api/projects/7/sources?')) return Response.json({
+    online: true, results: [{
+      url: 'https://www.fuvest.br/prova-2026.pdf', title: 'Caderno V1 – 2026',
+      year: 2026, phase: 'Objetiva', catalogued: true, matching_questions: 0,
+    }],
+  })
+  if (input === '/api/projects/7/official/recent') return Response.json({ added: 4, duplicated: 0, failed: [] })
+  if (input === '/api/projects/7/official' || input === '/api/projects/7/uploads') return Response.json(report)
+  return Response.json(study)
+}
+
+const fetchCatalog = vi.fn(fixture)
+
+beforeEach(() => {
+  localStorage.clear()
+  localStorage.setItem('bussola-theme', 'light')
+  fetchCatalog.mockClear()
+  vi.stubGlobal('fetch', fetchCatalog)
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.setAttribute('open', '') } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.removeAttribute('open') } },
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+  Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
+  delete document.documentElement.dataset.theme
+})
+
+async function openProject() {
+  fireEvent.click(await screen.findByRole('button', { name: project.name }))
+}
+
+async function chooseExam() {
+  if (screen.queryByRole('heading', { name: 'Projetos' })) await openProject()
+  const menu = within(screen.getByRole('navigation', { name: 'Navegação de estudo' }))
+  fireEvent.click(menu.getByRole('button', { name: 'Acervo oficial' }))
+  fireEvent.click(await screen.findByRole('button', { name: /Fuvest \(USP\)/ }))
+  await screen.findByRole('heading', { name: 'Ranking de conteúdos' })
+}
+
+describe('organização das telas de estudo', () => {
+  it('mantém a barra lateral e omite as páginas sem acesso', async () => {
+    render(<App />)
+    const menu = within(screen.getByRole('navigation', { name: 'Navegação de estudo' }))
+    expect(menu.getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Projetos'])
+    expect(screen.getByRole('heading', { name: 'Novo projeto' })).toBeTruthy()
+
+    await openProject()
+    expect(menu.getAllByRole('button').map(button => button.getAttribute('aria-label')))
+      .toEqual(['Projetos', 'Acervo oficial', 'Provas enviadas'])
+
+    await chooseExam()
+    expect(menu.getAllByRole('button').map(button => button.getAttribute('aria-label')))
+      .toEqual(['Projetos', 'Acervo oficial', 'Provas enviadas', 'Frequência', 'Plano de estudo', 'Provas oficiais'])
+
+    fireEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: exam.name }))
+    expect(screen.getByRole('heading', { name: 'Escolha seu vestibular' })).toBeTruthy()
+    expect(menu.getByRole('button', { name: 'Frequência' })).toBeTruthy()
+  })
+
+  it('mantém os títulos e os filtros de cada tela no cabeçalho', async () => {
+    render(<App />)
+    await chooseExam()
+    const header = within(screen.getByRole('banner'))
+    const menu = within(screen.getByRole('navigation', { name: 'Navegação de estudo' }))
+    const main = within(screen.getByRole('main'))
+
+    expect(header.getByRole('heading', { name: 'O que mais cai' })).toBeTruthy()
+    const phase = header.getByRole<HTMLSelectElement>('combobox', { name: 'Fase' })
+    const subject = header.getByRole<HTMLSelectElement>('combobox', { name: 'Matéria' })
+    expect(main.queryByRole('combobox')).toBeNull()
+    expect(main.queryByRole('group', { name: 'Paginação do ranking' })).toBeNull()
+    fireEvent.change(phase, { target: { value: 'Discursiva' } })
+    await header.findByRole('option', { name: 'Matemática' })
+    fireEvent.change(subject, { target: { value: 'Matemática' } })
+    await waitFor(() => expect(fetchCatalog.mock.calls.map(([url]) => url))
+      .toContain('/api/exams/fuvest/study?phase=Discursiva&subject=Matem%C3%A1tica'))
+
+    fireEvent.click(menu.getByRole('button', { name: 'Plano de estudo' }))
+    expect(header.getByRole('heading', { name: 'Plano de estudo' })).toBeTruthy()
+    expect(header.getByRole<HTMLSelectElement>('combobox', { name: 'Matéria' }).value).toBe('Matemática')
+
+    fireEvent.click(menu.getByRole('button', { name: 'Provas oficiais' }))
+    expect(header.getByRole('heading', { name: 'Provas oficiais' })).toBeTruthy()
+    expect(header.getByRole<HTMLSelectElement>('combobox', { name: 'Fase' }).value).toBe('Discursiva')
+    expect(header.queryByRole('combobox', { name: 'Matéria' })).toBeNull()
+
+    fireEvent.click(header.getByRole('button', { name: 'Limpar filtros' }))
+    expect(header.getByRole<HTMLSelectElement>('combobox', { name: 'Fase' }).value).toBe('')
+  })
+
+  it('pagina o ranking sem reiniciar a posição e volta à primeira página ao filtrar', async () => {
+    const topics = Array.from({ length: 17 }, (_, index) => ({
+      ...study.topics[0], name: 'Conteúdo ' + (index + 1),
+    }))
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) =>
+      input.includes('/exams/fuvest/study?') ? Response.json({ ...study, topics }) : fixture(input, init),
+    ))
+    render(<App />)
+    await chooseExam()
+
+    const pager = screen.getByRole('group', { name: 'Paginação do ranking' })
+    const prev = within(pager).getByRole<HTMLButtonElement>('button', { name: 'Anterior' })
+    const next = within(pager).getByRole<HTMLButtonElement>('button', { name: 'Próxima' })
+    expect(prev.disabled).toBe(true)
+    expect(screen.getAllByRole('row')).toHaveLength(16)
+    expect(screen.queryByText('Conteúdo 16')).toBeNull()
+
+    fireEvent.click(next)
+    expect(within(pager).getByRole('status').textContent).toBe('Página 2 de 2')
+    expect(next.disabled).toBe(true)
+    const firstRow = screen.getByRole('row', { name: /Conteúdo 16/ })
+    expect(within(firstRow).getByText('16')).toBeTruthy()
+    expect(screen.getAllByRole('row')).toHaveLength(3)
+
+    fireEvent.click(prev)
+    expect(screen.getByText('Conteúdo 1')).toBeTruthy()
+    fireEvent.click(next)
+    fireEvent.change(within(screen.getByRole('banner')).getByRole('combobox', { name: 'Fase' }),
+      { target: { value: 'Discursiva' } })
+    expect(await screen.findByText('Página 1 de 2')).toBeTruthy()
+    expect(screen.getByText('Conteúdo 1')).toBeTruthy()
+  })
+
+  it('mostra a descrição do botão com mouse ou teclado e permite dispensá-la', async () => {
+    render(<App />)
+    await chooseExam()
+    const button = screen.getByRole('button', { name: 'Ver questões de Geometria plana' })
+    const description = 'Abrir as questões que cobram este conteúdo'
+
+    fireEvent.pointerOver(button, { pointerType: 'mouse' })
+    const tooltip = screen.getByRole('tooltip')
+    expect(tooltip.textContent).toBe(description)
+    expect(button.getAttribute('aria-describedby')).toBe(tooltip.id)
+    fireEvent.keyDown(button, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    fireEvent.pointerOut(button, { pointerType: 'mouse' })
+    act(() => button.focus())
+    expect(screen.getByRole('tooltip').textContent).toBe(description)
+    act(() => button.blur())
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('cria um projeto na primeira tela e consulta as origens separadamente', async () => {
+    render(<App />)
+    fireEvent.change(screen.getByRole('textbox', { name: 'Nome do projeto' }),
+      { target: { value: 'Meu projeto' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Criar projeto' }))
+    expect(await screen.findByRole('heading', { name: 'Meu projeto' })).toBeTruthy()
+    const menu = within(screen.getByRole('navigation'))
+    fireEvent.click(menu.getByRole('button', { name: 'Provas enviadas' }))
+    expect(await screen.findByText('As provas enviadas aparecem aqui.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Buscar provas oficiais' })).toBeNull()
+    expect(fetchCatalog).toHaveBeenCalledWith('/api/projects/7/uploads', expect.any(Object))
+
+    fireEvent.click(menu.getByRole('button', { name: 'Acervo oficial' }))
+    const header = within(screen.getByRole('banner'))
+    fireEvent.click(await header.findByRole('button', { name: 'Buscar provas oficiais' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Buscar provas oficiais' }))
+    const button = dialog.getByRole<HTMLButtonElement>('button', { name: 'Buscar na internet' })
+    expect(button.disabled).toBe(true)
+    fireEvent.change(dialog.getByRole('combobox', { name: 'Banca' }), { target: { value: exam.slug } })
+    fireEvent.change(dialog.getByRole('textbox'), { target: { value: '2026' } })
+    fireEvent.click(button)
+    expect(await dialog.findByText('Caderno V1 – 2026')).toBeTruthy()
+    expect(fetchCatalog).toHaveBeenCalledWith('/api/projects/7/exam', expect.objectContaining({ method: 'PATCH' }))
+    expect(fetchCatalog).toHaveBeenCalledWith('/api/projects/7/sources?q=2026', undefined)
+    expect(screen.queryByText('As provas enviadas aparecem aqui.')).toBeNull()
+    fireEvent.click(dialog.getByRole('button', { name: 'Puxar mais recentes' }))
+    expect(await dialog.findByText('4 cadernos guardados · 0 já estavam no projeto')).toBeTruthy()
+    expect(fetchCatalog).toHaveBeenCalledWith('/api/projects/7/official/recent', expect.objectContaining({ method: 'POST' }))
+  })
+
+  it('mantém a criação disponível e permite recuperar a lista de projetos', async () => {
+    let projectRequests = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      if (input === '/api/projects' && ++projectRequests === 1) return new Response(null, { status: 503 })
+      return fixture(input, init)
+    }))
+    render(<App />)
+
+    const creation = within(screen.getByRole('region', { name: 'Novo projeto' }))
+    const projects = within(screen.getByRole('region', { name: 'Meus projetos' }))
+    const retry = await projects.findByRole('button', { name: 'Tentar novamente' })
+    expect(projects.getByRole('status').textContent).toContain('Não foi possível carregar seus projetos.')
+    fireEvent.change(creation.getByRole('textbox', { name: 'Nome do projeto' }),
+      { target: { value: 'Revisão do semestre' } })
+    expect(creation.getByRole<HTMLButtonElement>('button', { name: 'Criar projeto' }).disabled).toBe(false)
+
+    fireEvent.click(retry)
+    const list = within(await projects.findByRole('list', { name: 'Projetos salvos' }))
+    const savedProject = list.getByRole('button', { name: project.name })
+    fireEvent.click(savedProject)
+    expect(await screen.findByRole('heading', { name: project.name })).toBeTruthy()
+  })
+
+})

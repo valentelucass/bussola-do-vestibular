@@ -1,0 +1,25 @@
+
+# local-ai-tools: dados privados e saídas locais
+**/.git/**
+**/.venv/**
+**/venv/**
+**/node_modules/**
+**/dist/**
+**/build/**
+**/target/**
+**/coverage/**
+**/__pycache__/**
+**/graphify-out/**
+**/.env
+**/.env.*
+**/*.dpapi
+**/*.sqlite
+**/*.sqlite3
+**/*.db
+**/auth-tokens/**
+backend/data/**
+backend/docs/evidencias/**
+docs/evidence/**
+
+# Catálogo de questões e resultados de compilação
+database/catalogo.json
