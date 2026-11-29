@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ArrowRight, Check, ChevronRight, ClipboardList, FileText, FolderOpen, FolderPlus, Upload } from 'lucide-react'
 import { Empty, External, Loading } from './Dialogs'
@@ -123,6 +123,7 @@ export function ProjectPapers({ projectId, origin }: {
   const [uploaded, setUploaded] = useState(false)
   const report = updated ?? response.data
   const own = origin === 'uploads'
+  const reportId = useId()
 
   function selectFile(input: HTMLInputElement) {
     const next = input.files?.[0]
@@ -192,11 +193,11 @@ export function ProjectPapers({ projectId, origin }: {
           </button>
         </div>
       </form>
-      {uploaded && <p className="upload-success" role="status"><Check size={17} aria-hidden="true" />Prova adicionada. Veja a análise abaixo.</p>}
+      {uploaded && <p className="upload-success" role="status"><Check size={17} aria-hidden="true" />Prova adicionada. A análise está disponível.</p>}
     </section>}
-    {report ? report.papers.length ? <>
-      <div className="panel project-card">
-        <h2>{own ? 'Análise das provas enviadas' : 'Análise dos cadernos baixados'}</h2>
+    {report ? report.papers.length ? <section className="project-paper-results" aria-label={own ? 'Resultados das provas enviadas' : 'Resultados dos cadernos baixados'}>
+      <section className="panel project-card" aria-labelledby={reportId + '-analysis'}>
+        <h2 id={reportId + '-analysis'}>{own ? 'Análise das provas enviadas' : 'Análise dos cadernos baixados'}</h2>
         <p>{report.papers.length} {report.papers.length === 1 ? 'caderno' : 'cadernos'} · {report.total} questões identificadas · {report.classified} classificadas</p>
         {report.classified < report.total && <p>{report.total - report.classified} questões ficaram sem classificação segura.</p>}
         {report.topics.length > 0 && <ol className="project-topics">{report.topics.map(item =>
@@ -205,9 +206,9 @@ export function ProjectPapers({ projectId, origin }: {
             <span>{frequency.format(item.count / item.subject_total)} <small>{item.count} de {item.subject_total}</small></span>
           </li>,
         )}</ol>}
-      </div>
-      <div className="panel project-card">
-        <h2>{own ? 'Arquivos enviados' : 'Cadernos guardados no projeto'}</h2>
+      </section>
+      <section className="panel project-card" aria-labelledby={reportId + '-files'}>
+        <h2 id={reportId + '-files'}>{own ? 'Arquivos enviados' : 'Cadernos guardados no projeto'}</h2>
         <div className="project-list">{report.papers.map(paper =>
           <article key={paper.id} className="project-paper">
             <FileText className="project-icon" size={22} aria-hidden="true" />
@@ -229,8 +230,8 @@ export function ProjectPapers({ projectId, origin }: {
             </div>
           </article>,
         )}</div>
-      </div>
-    </> : own ? <Empty>
+      </section>
+    </section> : own ? <Empty>
       <ClipboardList size={24} aria-hidden="true" />
       <h2>Nenhuma prova enviada</h2>
       <p>As provas enviadas aparecem aqui.</p>

@@ -312,7 +312,7 @@ describe('organização das telas de estudo', () => {
     expect(send.disabled).toBe(false)
 
     fireEvent.submit(uploadForm)
-    expect(await form.findByText('Prova adicionada. Veja a análise abaixo.')).toBeTruthy()
+    expect(await form.findByText('Prova adicionada. A análise está disponível.')).toBeTruthy()
     expect(await screen.findByRole('heading', { name: 'Prova piloto' })).toBeTruthy()
     expect(form.queryByText('prova-piloto.txt')).toBeNull()
     expect(send.disabled).toBe(true)

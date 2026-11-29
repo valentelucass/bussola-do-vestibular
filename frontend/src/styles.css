@@ -316,8 +316,25 @@ tbody tr:hover { background: var(--hover); }
 .project-question small, .source-result small { display: block; color: var(--muted); }
 .project-topics { list-style: none; padding: 0; margin: 12px 0 0; }
 .project-topics li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.project-topics li > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.project-topics li > :last-child { flex: none; text-align: end; }
 .project-topics small { display: block; color: var(--muted); }
 .project-uploads { width: min(100%, 44rem); margin-top: clamp(8px, 3vh, 32px); }
+.project-paper-results { display: grid; align-items: start; gap: var(--layout-gap); min-width: 0; }
+.project-paper-results > .project-card { min-width: 0; }
+@media (min-width: 980px) {
+  .project-uploads:has(> .project-paper-results) {
+    width: min(100%, 96rem);
+    grid-template-columns: minmax(18rem, .9fr) minmax(0, 1.35fr);
+    align-items: start;
+  }
+}
+@media (min-width: 1420px) {
+  .project-uploads:has(> .project-paper-results) {
+    grid-template-columns: minmax(20rem, .9fr) minmax(0, 2.05fr);
+  }
+  .project-uploads > .project-paper-results { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .upload-form { display: grid; gap: 16px; margin-top: 18px; }
 .upload-picker { position: relative; }
 .upload-picker input { position: absolute; width: 1px; height: 1px; padding: 0; opacity: 0; pointer-events: none; }
