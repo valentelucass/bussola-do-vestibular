@@ -46,6 +46,17 @@ impl SqliteExamRepository {
             .collect()
     }
 
+    pub fn revise_catalog_topics(&self) -> rusqlite::Result<usize> {
+        let connection = self.0.lock().expect("conexão SQLite");
+        connection.execute(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../database/revisao-de-conteudos.sql"
+            )),
+            [],
+        )
+    }
+
     pub fn papers(&self, slug: &str) -> rusqlite::Result<Vec<RecordedPaper>> {
         let connection = self.0.lock().expect("conexão SQLite");
         let mut papers = connection.prepare(

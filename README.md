@@ -16,6 +16,17 @@ cargo run --locked --manifest-path backend/Cargo.toml
 
 Abra [http://127.0.0.1:3000](http://127.0.0.1:3000). O servidor Rust serve o build do React e inicializa o SQLite automaticamente.
 
+## Projetos e origens das provas
+
+Crie ou abra um projeto na primeira tela. Dentro dele, escolha **Acervo oficial** ou **Provas enviadas**. Os projetos, seus arquivos e as análises ficam no banco SQLite local.
+
+- **Acervo oficial** preserva a frequência histórica do catálogo da banca. No cabeçalho, abra **Buscar provas oficiais**, escolha a banca e busque por tema, ano ou fase. A busca prioriza relevância e edições recentes e mantém os links de origem. Use **Puxar mais recentes** para guardar automaticamente até quatro anos por fase entre os resultados válidos, ou escolha cadernos individuais. A análise desses arquivos aparece em **Provas oficiais**.
+- **Provas enviadas** aceita vários PDFs com texto selecionável ou TXTs UTF-8 de até 12 MB por arquivo. Informe ano e fase do lote e ajuste cada arquivo quando necessário. Quando o sistema identifica questões, o resumo dá acesso à **Frequência dos envios** e ao **Plano dos envios**, com filtros por matéria e fase e acesso aos enunciados. Essas telas usam apenas os arquivos enviados ao projeto, independentemente da banca escolhida no acervo oficial. Questões sem classificação segura continuam visíveis. PDFs escaneados exigem uma versão com texto ou TXT para extrair questões.
+
+A busca de cadernos combina consultas a páginas do acervo da banca, eliminação de URLs repetidas e ordenação por evidência e data. A abordagem usa [last30days-skill](https://github.com/mvanhorn/last30days-skill) como referência. O backend faz as consultas e a análise em Rust.
+
+Para validar o projeto, execute `pnpm --dir frontend test` e `cargo test --locked --manifest-path backend/Cargo.toml`.
+
 Para alterar o frontend com recarga automática, mantenha o backend ativo e execute `pnpm --dir frontend dev` em outro terminal. O Vite usa a API local na porta 3000.
 
 ## Organização

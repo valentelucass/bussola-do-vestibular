@@ -83,11 +83,7 @@ pub fn summarize(exam: Exam, papers: Vec<RecordedPaper>, filters: &StudyFilters)
     for topic in &mut topics {
         let rank = ranks.entry(topic.subject.clone()).or_insert(0);
         *rank += 1;
-        topic.priority = match *rank {
-            1..=3 => "primeiro",
-            4..=6 => "reforco",
-            _ => "depois",
-        };
+        topic.priority = study_priority(*rank);
     }
 
     StudyOverview {
@@ -103,7 +99,15 @@ pub fn summarize(exam: Exam, papers: Vec<RecordedPaper>, filters: &StudyFilters)
     }
 }
 
-fn trend(years: &BTreeSet<i32>, seen: &BTreeSet<i32>) -> &'static str {
+pub(crate) fn study_priority(rank: usize) -> &'static str {
+    match rank {
+        1..=3 => "primeiro",
+        4..=6 => "reforco",
+        _ => "depois",
+    }
+}
+
+pub(crate) fn trend(years: &BTreeSet<i32>, seen: &BTreeSet<i32>) -> &'static str {
     if years.len() < 2 {
         return "insuficiente";
     }

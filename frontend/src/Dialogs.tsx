@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { ExternalLink, X } from 'lucide-react'
 import { examPath, request, useRequest } from './api'
-import type { Exam, Question } from './api'
+import type { Exam, PaperReport, Question, Topic } from './api'
 import { Tooltip } from './Tooltip'
 
 export type QuestionQuery = { title: string; filters: Record<string, string> }
@@ -11,9 +11,11 @@ export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty" role="status">{children}</div>
 }
 
-export function Loading({ error, retry }: { error?: string; retry: () => void }) {
+export function Loading({ error, retry, pendingText = 'Carregando catálogo…' }: {
+  error?: string; retry: () => void; pendingText?: string
+}) {
   return <Empty>{error ? <><p>{error}</p><button className="button" onClick={retry}>Tentar novamente</button></>
-    : <p>Carregando catálogo…</p>}</Empty>
+    : <p>{pendingText}</p>}</Empty>
 }
 
 export function External({ url, children }: { url: string; children: ReactNode }) {
@@ -59,6 +61,25 @@ export function Questions({ slug, query, onClose }: { slug: string; query: Quest
         {question.answer && <details><summary>Mostrar resposta</summary><p>{question.answer}</p></details>}
       </article>
     })}</div> : <Empty>Nenhuma questão cadastrada neste recorte.</Empty> : <Loading error={error} retry={retry} />}
+  </Modal>
+}
+
+export function UploadedQuestions({ projectId, report, topic, onClose }: {
+  projectId: number; report: PaperReport; topic: Topic; onClose: () => void
+}) {
+  const matches = report.papers.flatMap(paper => paper.questions
+    .filter(question => question.subject === topic.subject && question.topic === topic.name)
+    .map(question => ({ paper, question })))
+  return <Modal title={topic.name} onClose={onClose}>
+    {matches.length ? <div className="question-list">{matches.map(({ paper, question }) =>
+      <article className="question" key={paper.id + ':' + question.label}>
+        <p className="eyebrow">{paper.title} · {paper.year} · {paper.phase}</p>
+        <h3>Questão {question.label} <small>· página {question.page}</small></h3>
+        <p className="statement">{question.statement}</p>
+        <div className="actions">
+          <a className="button" href={'/api/projects/' + projectId + '/papers/' + paper.id + '/file'}>Baixar original</a>
+        </div>
+      </article>)}</div> : <Empty>Nenhuma questão encontrada neste recorte.</Empty>}
   </Modal>
 }
 

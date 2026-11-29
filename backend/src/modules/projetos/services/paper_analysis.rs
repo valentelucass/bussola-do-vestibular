@@ -5,8 +5,11 @@ use std::{
 };
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-use super::super::models::{PaperReport, ProjectPaper, QuestionAnalysis, TopicSummary};
+use super::super::models::{
+    PaperFilters, PaperReport, ProjectPaper, QuestionAnalysis, TopicSummary,
+};
 use crate::modules::vestibulares::models::RecordedPaper;
+use crate::modules::vestibulares::{study_priority, trend};
 
 pub const MAX_PAPER_BYTES: usize = 12 * 1024 * 1024;
 
@@ -14,6 +17,9 @@ static QUESTION_HEADING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
     r"(?i)^(?:(?:quest[aã]o(?:\s+n[º°o.]?\.?\s*)?|q\s*)\s*([a-z]?\d{1,3})(?:\b|$)|\{(\d{1,3})\}|([a-z]?\d{1,3})(?:[.)–-](?:\s|$)|$))"
 ).expect("padrão de questão")
+});
+static FRAGMENTED_MARKER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^[ \t]*\{\s*((?:[0-9]\s*){1,3})\}").expect("marcador do caderno")
 });
 
 pub fn normalize(value: &str) -> String {
@@ -66,6 +72,7 @@ pub fn analyze(
 }
 
 fn extract_questions(pages: &[String], classifier: &Classifier<'_>) -> Vec<QuestionAnalysis> {
+    let uses_braces = pages.iter().any(|page| FRAGMENTED_MARKER.is_match(page));
     let mut result = Vec::new();
     let mut seen = HashSet::new();
     let mut current: Option<(String, u32, String)> = None;
@@ -92,8 +99,15 @@ fn extract_questions(pages: &[String], classifier: &Classifier<'_>) -> Vec<Quest
     };
 
     for (index, page) in pages.iter().enumerate() {
+        let page = FRAGMENTED_MARKER.replace_all(page, |matched: &regex::Captures<'_>| {
+            let label: String = matched[1].chars().filter(char::is_ascii_digit).collect();
+            format!("{{{label}}}")
+        });
         for line in page.lines().map(str::trim).filter(|line| !line.is_empty()) {
             if let Some(match_) = QUESTION_HEADING.captures(line).filter(|parts| {
+                if uses_braces && parts.get(2).is_none() {
+                    return false;
+                }
                 let label = parts.iter().skip(1).flatten().next().unwrap().as_str();
                 let number = label
                     .trim_start_matches(|ch: char| ch.is_ascii_alphabetic())
@@ -335,16 +349,32 @@ impl<'a> Classifier<'a> {
     }
 }
 
-pub fn summarize(papers: Vec<ProjectPaper>) -> PaperReport {
-    let mut totals = BTreeMap::new();
+pub fn summarize(mut papers: Vec<ProjectPaper>, filters: &PaperFilters) -> PaperReport {
+    let phases: BTreeSet<_> = papers.iter().map(|paper| paper.phase.clone()).collect();
+    if let Some(phase) = &filters.phase {
+        papers.retain(|paper| &paper.phase == phase);
+    }
+    let subjects: BTreeSet<_> = papers
+        .iter()
+        .flat_map(|paper| &paper.questions)
+        .filter_map(|question| question.subject.clone())
+        .collect();
+    let mut totals = BTreeMap::<String, (usize, BTreeSet<i32>)>::new();
     let mut counts = BTreeMap::<(String, String), (usize, BTreeSet<i32>)>::new();
     let mut total = 0;
     let mut classified = 0;
-    for paper in &papers {
+    for paper in &mut papers {
+        if let Some(subject) = &filters.subject {
+            paper
+                .questions
+                .retain(|question| question.subject.as_ref() == Some(subject));
+        }
         for question in &paper.questions {
             total += 1;
             if let Some(subject) = &question.subject {
-                *totals.entry(subject.clone()).or_insert(0) += 1;
+                let (subject_total, subject_years) = totals.entry(subject.clone()).or_default();
+                *subject_total += 1;
+                subject_years.insert(paper.year);
                 if let Some(topic) = &question.topic {
                     classified += 1;
                     let (count, years) =
@@ -358,23 +388,34 @@ pub fn summarize(papers: Vec<ProjectPaper>) -> PaperReport {
     let mut topics: Vec<_> = counts
         .into_iter()
         .map(|((subject, topic), (count, years))| {
-            let subject_total = totals[&subject];
+            let (subject_total, subject_years) = &totals[&subject];
             TopicSummary {
                 subject,
                 topic,
                 count,
-                subject_total,
+                subject_total: *subject_total,
+                trend: trend(subject_years, &years),
                 years: years.into_iter().collect(),
+                priority: "depois",
             }
         })
         .collect();
     topics.sort_by(|a, b| {
         (b.count * a.subject_total)
             .cmp(&(a.count * b.subject_total))
+            .then_with(|| b.count.cmp(&a.count))
             .then(a.topic.cmp(&b.topic))
     });
+    let mut ranks = BTreeMap::new();
+    for topic in &mut topics {
+        let rank = ranks.entry(&topic.subject).or_insert(0);
+        *rank += 1;
+        topic.priority = study_priority(*rank);
+    }
     PaperReport {
         papers,
+        phases: phases.into_iter().collect(),
+        subjects: subjects.into_iter().collect(),
         total,
         classified,
         topics,
@@ -384,6 +425,59 @@ pub fn summarize(papers: Vec<ProjectPaper>) -> PaperReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn study_of_uploads_uses_the_selected_phase_and_total_known_by_subject() {
+        let question = |label: &str, subject: Option<&str>, topic: Option<&str>| QuestionAnalysis {
+            label: label.into(),
+            page: 1,
+            statement: "Enunciado de teste".into(),
+            subject: subject.map(str::to_owned),
+            topic: topic.map(str::to_owned),
+        };
+        let papers = vec![
+            ProjectPaper {
+                id: 1,
+                title: "Objetiva".into(),
+                year: 2026,
+                phase: "Objetiva".into(),
+                format: "txt".into(),
+                source_url: None,
+                questions: vec![
+                    question("01", Some("Matemática"), Some("Geometria plana")),
+                    question("02", Some("Matemática"), None),
+                    question("03", None, None),
+                    question("04", Some("História"), Some("República Velha")),
+                ],
+            },
+            ProjectPaper {
+                id: 2,
+                title: "Discursiva".into(),
+                year: 2025,
+                phase: "Discursiva".into(),
+                format: "txt".into(),
+                source_url: None,
+                questions: vec![question("01", Some("Matemática"), Some("Funções"))],
+            },
+        ];
+        let study = summarize(
+            papers,
+            &PaperFilters {
+                phase: Some("Objetiva".into()),
+                subject: Some("Matemática".into()),
+            },
+        );
+        assert_eq!(study.phases, ["Discursiva", "Objetiva"]);
+        assert_eq!(study.subjects, ["História", "Matemática"]);
+        assert_eq!((study.total, study.classified), (2, 1));
+        assert_eq!(study.papers.len(), 1);
+        assert_eq!(study.papers[0].questions.len(), 2);
+        assert_eq!(study.topics.len(), 1);
+        let topic = &study.topics[0];
+        assert_eq!((topic.count, topic.subject_total), (1, 2));
+        assert_eq!(topic.years, [2026]);
+        assert_eq!((topic.trend, topic.priority), ("insuficiente", "primeiro"));
+    }
 
     #[test]
     fn detects_questions_and_keeps_ambiguous_content_unclassified() {
@@ -401,6 +495,51 @@ mod tests {
         assert!(analyze(b"<html>text</html>", "prova.pdf", &[]).is_err());
         let (_, questions) = analyze(b"Texto sem numeracao", "prova.txt", &[]).unwrap();
         assert!(questions.is_empty());
+    }
+
+    #[test]
+    fn recognizes_fragmented_fuvest_markers_without_counting_instruction_numbers() {
+        let text = "1. Instruções\n2. Use caneta\n{ \n0 \n1 \n} \nUse o teorema de Pitágoras.\n\u{000c}{ \n02 \n} \nOutro enunciado.".as_bytes();
+        let (_, questions) = analyze(text, "caderno.txt", &[]).unwrap();
+        assert_eq!(questions.len(), 2);
+        assert_eq!(questions[0].label, "01");
+        assert_eq!(questions[0].topic.as_deref(), Some("Geometria plana"));
+        assert_eq!(questions[1].page, 2);
+    }
+
+    #[test]
+    fn extracts_a_question_from_a_pdf_text_layer() {
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut document = Document::with_version("1.5");
+        let pages_id = document.new_object_id();
+        let font_id = document.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"
+        });
+        let contents_id = document.add_object(Stream::new(
+            dictionary! {},
+            b"BT /F1 12 Tf 30 700 Td (Questao 01: Use o teorema de Pitagoras.) Tj ET".to_vec(),
+        ));
+        let page_id = document.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id, "Contents" => contents_id,
+            "MediaBox" => vec![0.into(), 0.into(), 400.into(), 800.into()],
+            "Resources" => dictionary! {"Font" => dictionary! {"F1" => font_id}}
+        });
+        document.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![Object::Reference(page_id)], "Count" => 1
+            }),
+        );
+        let catalog_id =
+            document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
+        document.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        let (format, questions) = analyze(&bytes, "prova.pdf", &[]).unwrap();
+        assert_eq!(format, "pdf");
+        assert_eq!(questions[0].topic.as_deref(), Some("Geometria plana"));
+        assert_eq!(questions[0].page, 1);
     }
 
     #[test]

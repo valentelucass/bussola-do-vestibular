@@ -65,3 +65,11 @@ it('mantém as superfícies do tema escuro próximas do cinza e o texto legível
     style.remove()
   }
 })
+
+it('usa a paleta Floresta ao focar campos e selecionar opções', () => {
+  const css = readFileSync('src/styles.css', 'utf8')
+  expect(css).toMatch(/:focus-visible\s*\{\s*outline:\s*3px solid var\(--focus-ring\)/)
+  expect(css).toMatch(/select:focus\s*\{\s*border-color:\s*var\(--focus-ring\)/)
+  expect(css).toMatch(/option:is\(:hover, :focus-visible, :checked\)\s*\{\s*background:\s*var\(--accent-soft\)/)
+  expect(css).not.toMatch(/#(?:9276ee|8869cd|efe7ff|573899|211b3e06)\b/i)
+})
