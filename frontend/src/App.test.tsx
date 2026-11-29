@@ -242,4 +242,68 @@ describe('organização das telas de estudo', () => {
     expect(await screen.findByRole('heading', { name: project.name })).toBeTruthy()
   })
 
+  it('abre as duas origens pelos painéis do início do projeto', async () => {
+    render(<App />)
+    await openProject()
+
+    const choices = within(screen.getByRole('region', { name: 'Como você quer estudar?' }))
+    fireEvent.click(choices.getByRole('button', { name: 'Acervo oficial' }))
+    expect(await screen.findByRole('heading', { name: 'Escolha seu vestibular' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bússola do Vestibular, início' }))
+    const home = within(screen.getByRole('region', { name: 'Como você quer estudar?' }))
+    fireEvent.click(home.getByRole('button', { name: 'Provas enviadas' }))
+    expect(await screen.findByRole('heading', { name: 'Nenhuma prova enviada' })).toBeTruthy()
+  })
+
+  it('mantém o arquivo selecionado em caso de falha e confirma o envio bem-sucedido', async () => {
+    const saved: PaperReport = {
+      ...report,
+      papers: [{ id: 42, title: 'Prova piloto', year: 2026, phase: 'Objetiva',
+        format: 'txt', source_url: null, questions: [] }],
+    }
+    let attempts = 0
+    const upload = vi.fn(async (input: string, init?: RequestInit) => {
+      if (input === '/api/projects/7/uploads' && init?.method === 'POST') {
+        if (++attempts === 1) return Response.json({ message: 'Tente enviar novamente.' }, { status: 503 })
+        return Response.json(saved)
+      }
+      return fixture(input, init)
+    })
+    vi.stubGlobal('fetch', upload)
+    render(<App />)
+    await openProject()
+    const menu = within(screen.getByRole('navigation'))
+    fireEvent.click(menu.getByRole('button', { name: 'Provas enviadas' }))
+
+    const form = within(screen.getByRole('region', { name: 'Adicionar uma prova' }))
+    const send = form.getByRole<HTMLButtonElement>('button', { name: 'Enviar e analisar' })
+    expect(send.disabled).toBe(true)
+    fireEvent.change(form.getByLabelText('Arquivo da prova'), {
+      target: { files: [new File(['1. Questão'], 'prova-piloto.txt', { type: 'text/plain' })] },
+    })
+    expect(form.getByText('prova-piloto.txt')).toBeTruthy()
+    fireEvent.change(form.getByRole('spinbutton', { name: 'Ano' }), { target: { value: '2026' } })
+    fireEvent.change(form.getByRole('combobox', { name: 'Fase' }), { target: { value: 'Objetiva' } })
+    expect(send.disabled).toBe(false)
+    // O FileList simulado existe no evento, sem atualizar a validação nativa do jsdom.
+    const uploadForm = send.form!
+    fireEvent.submit(uploadForm)
+    expect(await form.findByRole('alert')).toHaveProperty('textContent', 'Tente enviar novamente.')
+    expect(form.getByText('prova-piloto.txt')).toBeTruthy()
+    expect(send.disabled).toBe(false)
+
+    fireEvent.submit(uploadForm)
+    expect(await form.findByText('Prova adicionada. Veja a análise abaixo.')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Prova piloto' })).toBeTruthy()
+    expect(form.queryByText('prova-piloto.txt')).toBeNull()
+    expect(send.disabled).toBe(true)
+    const requestBody = upload.mock.calls.find(([, init]) => init?.method === 'POST')?.[1]?.body
+    expect(requestBody).toBeInstanceOf(FormData)
+    if (requestBody instanceof FormData) {
+      expect(requestBody.get('year')).toBe('2026')
+      expect(requestBody.get('phase')).toBe('Objetiva')
+    }
+  })
+
 })

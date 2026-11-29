@@ -178,9 +178,9 @@ export function App() {
           </Tooltip>
         </div>
       </header>
-      <main className="content">
+      <main className={view === 'inicio' ? 'content project-home-content' : 'content'}>
         {view === 'projetos' && <Projects onOpen={openProject} />}
-        {view === 'inicio' && project && <ProjectHome name={project.name}
+        {view === 'inicio' && project && <ProjectHome
           onOfficial={() => show('escolha')} onUpload={() => show('enviadas')} />}
         {view === 'enviadas' && project && <ProjectPapers key={project.id} projectId={project.id} origin="uploads" />}
         {view === 'escolha' && <>
