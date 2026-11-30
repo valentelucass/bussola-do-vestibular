@@ -1,4 +1,5 @@
 use regex::Regex;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     sync::LazyLock,
@@ -8,6 +9,7 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use super::super::models::{
     PaperFilters, PaperReport, ProjectPaper, QuestionAnalysis, TopicSummary,
 };
+use super::pdf_layout::positioned_text;
 use crate::modules::vestibulares::models::RecordedPaper;
 use crate::modules::vestibulares::{study_priority, trend};
 
@@ -21,6 +23,31 @@ static QUESTION_HEADING: LazyLock<Regex> = LazyLock::new(|| {
 static FRAGMENTED_MARKER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^[ \t]*\{\s*((?:[0-9]\s*){1,3})\}").expect("marcador do caderno")
 });
+static EXPLICIT_MARKER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^\s*(?:quest[aã]o|q\s*)\s*(?:n[º°o.]?\.?\s*)?[a-z]?\d{1,3}\b")
+        .expect("título numerado")
+});
+static ESSAY_MARKER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(proposta de )?reda[cç][aã]o:?$").expect("título da redação")
+});
+
+// A identificação só vale para os bytes do caderno publicado pela banca.
+const VERIFIED_PAPERS: &[(&str, &str, &str)] = &[(
+    "cb2b78837bdf71cb91c54fb9c993bbdaf4e5db134785c7a89ace615776c05dbf",
+    "puc-sp",
+    "2025-inverno",
+)];
+
+pub fn verified_catalog_entry(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if !(1..=MAX_PAPER_BYTES).contains(&bytes.len()) {
+        return None;
+    }
+    let hash = format!("{:x}", Sha256::digest(bytes));
+    VERIFIED_PAPERS
+        .iter()
+        .find(|(value, _, _)| *value == hash)
+        .map(|(_, slug, code)| (*slug, *code))
+}
 
 pub fn normalize(value: &str) -> String {
     value
@@ -39,6 +66,15 @@ pub fn analyze(
     filename: &str,
     references: &[RecordedPaper],
 ) -> Result<(String, Vec<QuestionAnalysis>), String> {
+    analyze_with_catalog(bytes, filename, references, None)
+}
+
+pub fn analyze_with_catalog(
+    bytes: &[u8],
+    filename: &str,
+    references: &[RecordedPaper],
+    verified: Option<&RecordedPaper>,
+) -> Result<(String, Vec<QuestionAnalysis>), String> {
     if bytes.is_empty() || bytes.len() > MAX_PAPER_BYTES {
         return Err("O arquivo deve ter entre 1 byte e 12 MB.".to_owned());
     }
@@ -56,8 +92,40 @@ pub fn analyze(
             return Err("Separe a prova em arquivos de até 100 páginas.".to_owned());
         }
         let pages: Vec<_> = page_ids
-            .keys()
-            .map(|&page| document.extract_text(&[page]).unwrap_or_default())
+            .into_iter()
+            .map(|(number, page)| {
+                let raw: String = document
+                    .extract_text_chunks(&[number])
+                    .into_iter()
+                    .filter_map(Result::ok)
+                    .collect();
+                let headings = EXPLICIT_MARKER.find_iter(&raw).count();
+                let mut lines = raw
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .peekable();
+                let mut needs_layout = raw.trim().is_empty() || verified.is_some();
+                while let Some(line) = lines.next() {
+                    let heading_only = EXPLICIT_MARKER
+                        .find(line)
+                        .is_some_and(|heading| heading.end() == line.len());
+                    if heading_only
+                        && lines
+                            .peek()
+                            .is_none_or(|next| EXPLICIT_MARKER.is_match(next))
+                    {
+                        needs_layout = true;
+                        break;
+                    }
+                }
+                if FRAGMENTED_MARKER.is_match(&raw) || !needs_layout {
+                    return raw;
+                }
+                positioned_text(&document, page)
+                    .filter(|text| EXPLICIT_MARKER.find_iter(text).count() >= headings)
+                    .unwrap_or(raw)
+            })
             .collect();
         ("pdf", pages)
     } else if filename.to_ascii_lowercase().ends_with(".txt") {
@@ -68,26 +136,51 @@ pub fn analyze(
         return Err("Envie um arquivo PDF ou TXT.".to_owned());
     };
     let classifier = Classifier::new(references);
-    Ok((format.to_owned(), extract_questions(&pages, &classifier)))
+    Ok((
+        format.to_owned(),
+        extract_questions(&pages, &classifier, verified),
+    ))
 }
 
-fn extract_questions(pages: &[String], classifier: &Classifier<'_>) -> Vec<QuestionAnalysis> {
+fn extract_questions(
+    pages: &[String],
+    classifier: &Classifier<'_>,
+    verified: Option<&RecordedPaper>,
+) -> Vec<QuestionAnalysis> {
     let uses_braces = pages.iter().any(|page| FRAGMENTED_MARKER.is_match(page));
+    let explicit = pages
+        .iter()
+        .map(|page| EXPLICIT_MARKER.find_iter(page).take(2).count())
+        .sum::<usize>()
+        >= 2;
     let mut result = Vec::new();
     let mut seen = HashSet::new();
-    let mut current: Option<(String, u32, String)> = None;
+    let mut current: Option<(String, u32, String, bool)> = None;
+    let mut essay_context = None::<String>;
+    let mut highest_number = 0;
 
-    let mut save = |question: Option<(String, u32, String)>| {
-        if let Some((label, page, statement)) = question {
+    let mut save = |question: Option<(String, u32, String, bool)>| {
+        if let Some((label, page, statement, essay)) = question {
             let statement: String = statement.trim().chars().take(8000).collect();
-            if statement.is_empty() || result.len() >= 250 || !seen.insert(label.clone()) {
+            if statement.is_empty() || result.len() >= 250 {
                 return;
             }
-            let (subject, topic) = classifier
-                .classify(&statement)
-                .map_or((None, None), |(subject, topic)| {
-                    (Some(subject.to_owned()), Some(topic.to_owned()))
-                });
+            let official = verified.and_then(|paper| {
+                paper.questions.iter().find(|question| {
+                    label.parse::<u32>() == Ok(question.number)
+                        || question.label.as_deref() == Some(&label)
+                })
+            });
+            let classification = if essay {
+                Some(("Redação", Some("Texto dissertativo-argumentativo")))
+            } else if let Some(official) = official {
+                Some((official.subject.as_str(), official.topic.as_deref()))
+            } else {
+                classifier.classify(&statement)
+            };
+            let (subject, topic) = classification.map_or((None, None), |(subject, topic)| {
+                (Some(subject.to_owned()), topic.map(str::to_owned))
+            });
             result.push(QuestionAnalysis {
                 label,
                 page,
@@ -103,9 +196,56 @@ fn extract_questions(pages: &[String], classifier: &Classifier<'_>) -> Vec<Quest
             let label: String = matched[1].chars().filter(char::is_ascii_digit).collect();
             format!("{{{label}}}")
         });
-        for line in page.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let lines: Vec<_> = page
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        for (line_index, line) in lines.iter().copied().enumerate() {
+            if explicit
+                && (line_index == 0 || line_index + 1 == lines.len())
+                && line.parse::<usize>() == Ok(index + 1)
+            {
+                continue;
+            }
+            let essay_marker = ESSAY_MARKER.captures(line);
+            if !seen.is_empty()
+                && essay_marker
+                    .as_ref()
+                    .is_some_and(|marker| marker.get(1).is_none())
+                && essay_context.is_none()
+                && !current.as_ref().is_some_and(|item| item.3)
+            {
+                save(current.take());
+                essay_context = Some(String::new());
+                continue;
+            }
+            if !seen.is_empty()
+                && essay_marker
+                    .as_ref()
+                    .is_some_and(|marker| marker.get(1).is_some())
+            {
+                save(current.take());
+                let number = highest_number + 1;
+                let label = format!("{number:02}");
+                if seen.insert(label.clone()) {
+                    let mut statement = essay_context.take().unwrap_or_default();
+                    statement.push_str(line);
+                    current = Some((label, index as u32 + 1, statement, true));
+                }
+                continue;
+            }
+            if let Some(context) = &mut essay_context {
+                if QUESTION_HEADING.captures(line).is_none() && context.len() < 4_000 {
+                    context.push_str(line);
+                    context.push('\n');
+                }
+                continue;
+            }
             if let Some(match_) = QUESTION_HEADING.captures(line).filter(|parts| {
-                if uses_braces && parts.get(2).is_none() {
+                if uses_braces && parts.get(2).is_none()
+                    || explicit && !uses_braces && parts.get(1).is_none()
+                {
                     return false;
                 }
                 let label = parts.iter().skip(1).flatten().next().unwrap().as_str();
@@ -119,17 +259,21 @@ fn extract_questions(pages: &[String], classifier: &Classifier<'_>) -> Vec<Quest
                         || whole.len() < line.len()
                         || label.len() >= 2 && (current.is_some() || number == 1))
             }) {
-                save(current.take());
                 let raw = match_.iter().skip(1).flatten().next().unwrap().as_str();
                 let digits = raw.trim_start_matches(|ch: char| ch.is_ascii_alphabetic());
                 let prefix = raw[..raw.len() - digits.len()].to_ascii_uppercase();
                 let number: u32 = digits.parse().expect("número validado");
                 let label = format!("{prefix}{number:02}");
+                if !seen.insert(label.clone()) {
+                    continue;
+                }
+                highest_number = highest_number.max(number);
+                save(current.take());
                 let statement = line[match_.get(0).unwrap().end()..]
                     .trim_start_matches([':', '.', ' ', ')', '-'])
                     .to_owned();
-                current = Some((label, index as u32 + 1, statement));
-            } else if let Some((_, _, statement)) = &mut current
+                current = Some((label, index as u32 + 1, statement, false));
+            } else if let Some((_, _, statement, _)) = &mut current
                 && statement.len() < 32_000
             {
                 if !statement.is_empty() {
@@ -145,12 +289,79 @@ fn extract_questions(pages: &[String], classifier: &Classifier<'_>) -> Vec<Quest
 
 const TERM_GROUPS: &[(&str, &str, &[&str])] = &[
     (
+        "Português",
+        "Gramática",
+        &[
+            "nucleo do sujeito",
+            "voz passiva",
+            "classe gramatical",
+            "sujeito sintatico",
+            "concordancia verbal",
+            "conjuncao subordinativa",
+        ],
+    ),
+    (
+        "Português",
+        "Formação de palavras",
+        &[
+            "adicao de um prefixo",
+            "formacao de palavras",
+            "derivacao prefixal",
+            "derivacao sufixal",
+            "processo de derivacao",
+        ],
+    ),
+    (
+        "Português",
+        "Coesão e argumentação",
+        &[
+            "coesao textual",
+            "coesao referencial",
+            "operador argumentativo",
+            "progressao tematica",
+            "que relacao a conjuncao",
+        ],
+    ),
+    (
+        "Português",
+        "Figuras de linguagem",
+        &[
+            "figura de linguagem",
+            "sentido figurado",
+            "efeito metaforico",
+            "valor conotativo",
+        ],
+    ),
+    (
+        "Português",
+        "Variação linguística",
+        &[
+            "variacao linguistica",
+            "variedade linguistica",
+            "preconceito linguistico",
+            "norma padrao",
+        ],
+    ),
+    (
+        "Literatura",
+        "Escolas literárias",
+        &[
+            "escola literaria",
+            "geracao romantica",
+            "movimento modernista",
+            "estetica simbolista",
+            "estetica barroca",
+        ],
+    ),
+    (
         "Matemática",
         "Geometria plana",
         &[
             "geometria plana",
             "teorema de pitagoras",
             "area do triangulo",
+            "area desse triangulo",
+            "area de um triangulo",
             "perimetro do triangulo",
         ],
     ),
@@ -172,6 +383,7 @@ const TERM_GROUPS: &[(&str, &str, &[&str])] = &[
             "equacao de segundo grau",
             "funcao exponencial",
             "funcao afim",
+            "valor de f",
         ],
     ),
     (
@@ -182,6 +394,28 @@ const TERM_GROUPS: &[(&str, &str, &[&str])] = &[
             "calcule a probabilidade",
             "qual a probabilidade",
             "probabilidade de",
+        ],
+    ),
+    (
+        "Matemática",
+        "Estatística",
+        &[
+            "media aritmetica",
+            "media diaria",
+            "desvio padrao",
+            "distribuicao de frequencia",
+            "mediana dos dados",
+        ],
+    ),
+    (
+        "Matemática",
+        "Razões e porcentagens",
+        &[
+            "preco apos o desconto",
+            "desconto percentual",
+            "taxa percentual",
+            "variacao percentual",
+            "aumento percentual",
         ],
     ),
     (
@@ -203,6 +437,29 @@ const TERM_GROUPS: &[(&str, &str, &[&str])] = &[
             "mitose e meiose",
             "membrana plasmatica",
             "organelas celulares",
+            "celula eucariotica",
+            "organela produz",
+        ],
+    ),
+    (
+        "Biologia",
+        "Botânica",
+        &[
+            "tecido vascular",
+            "transporte de seiva",
+            "vasos condutores",
+            "agua e sais minerais da raiz",
+        ],
+    ),
+    (
+        "Biologia",
+        "Evolução",
+        &[
+            "selecao natural",
+            "deriva genetica",
+            "especiacao",
+            "selecao sexual",
+            "convergencia evolutiva",
         ],
     ),
     (
@@ -218,6 +475,39 @@ const TERM_GROUPS: &[(&str, &str, &[&str])] = &[
             "aceleracao constante",
             "velocidade media",
             "queda livre",
+            "velocidade constante",
+        ],
+    ),
+    (
+        "Física",
+        "Dinâmica e equilíbrio",
+        &[
+            "segunda lei de newton",
+            "terceira lei de newton",
+            "forca resultante",
+            "equilibrio mecanico",
+        ],
+    ),
+    (
+        "Física",
+        "Ondas e óptica",
+        &[
+            "comprimento de onda",
+            "reflexao total",
+            "ondas senoidais",
+            "interferencia destrutiva",
+            "indice de refracao",
+        ],
+    ),
+    (
+        "Física",
+        "Termologia e termodinâmica",
+        &[
+            "capacidade termica",
+            "calor especifico",
+            "dilatacao termica",
+            "maquina termica",
+            "entalpia de vaporizacao",
         ],
     ),
     (
@@ -237,6 +527,28 @@ const TERM_GROUPS: &[(&str, &str, &[&str])] = &[
             "reagente limitante",
             "balanceamento da equacao",
             "massa molar",
+            "reacao balanceada",
+        ],
+    ),
+    (
+        "Química",
+        "Equilíbrio, ácidos e bases",
+        &[
+            "equilibrio quimico",
+            "ph aproximado",
+            "reacao de neutralizacao",
+            "solucao tampao",
+            "constante de equilibrio",
+        ],
+    ),
+    (
+        "Química",
+        "Eletroquímica",
+        &[
+            "eletrolise",
+            "potencial de reducao",
+            "pilha de daniell",
+            "ponte salina",
         ],
     ),
     (
@@ -256,15 +568,74 @@ const TERM_GROUPS: &[(&str, &str, &[&str])] = &[
             "escala cartografica",
             "coordenadas geograficas",
             "projecao cartografica",
+            "mapa com escala",
+        ],
+    ),
+    (
+        "Geografia",
+        "População e urbanização",
+        &[
+            "conurbacao",
+            "exodo rural",
+            "segregacao socioespacial",
+            "hierarquia urbana",
+        ],
+    ),
+    (
+        "Geografia",
+        "Clima e vegetação",
+        &[
+            "amplitude termica",
+            "massa de ar",
+            "clima semiarido",
+            "regime de chuvas",
+        ],
+    ),
+    (
+        "Geografia",
+        "Relevo e hidrografia",
+        &[
+            "bacias hidrograficas",
+            "divisor de aguas",
+            "rede de drenagem",
+        ],
+    ),
+    (
+        "Geografia",
+        "Geografia ambiental",
+        &[
+            "manguezais",
+            "servicos ecossistemicos",
+            "degradacao ambiental",
         ],
     ),
     (
         "História",
-        "Brasil República",
+        "República Velha",
         &[
-            "getulio vargas",
-            "ditadura militar brasileira",
+            "primeira republica",
             "republica velha",
+            "guerra do contestado",
+            "revolta da vacina",
+        ],
+    ),
+    (
+        "História",
+        "Ditadura militar",
+        &[
+            "ditadura militar",
+            "ato institucional",
+            "regime militar brasileiro",
+        ],
+    ),
+    (
+        "História",
+        "Era Vargas",
+        &[
+            "era vargas",
+            "getulio vargas",
+            "estado novo",
+            "leis do trabalho",
         ],
     ),
     (
@@ -272,8 +643,10 @@ const TERM_GROUPS: &[(&str, &str, &[&str])] = &[
         "Brasil Colônia",
         &[
             "brasil colonial",
+            "brasil colonia",
             "pacto colonial",
             "capitanias hereditarias",
+            "grandes engenhos",
         ],
     ),
 ];
@@ -311,7 +684,7 @@ impl<'a> Classifier<'a> {
         Self { examples }
     }
 
-    fn classify(&self, text: &str) -> Option<(&str, &str)> {
+    fn classify(&self, text: &str) -> Option<(&str, Option<&str>)> {
         let normalized = normalize(text);
         let query = tokens(&normalized);
         let mut best = None;
@@ -335,17 +708,34 @@ impl<'a> Classifier<'a> {
             }
         }
         if !conflict && best.is_some() {
-            return best;
+            return best.map(|(subject, topic)| (subject, Some(topic)));
         }
 
         let normalized = format!(" {normalized} ");
-        let mut matches = TERM_GROUPS.iter().filter(|(_, _, terms)| {
-            terms
-                .iter()
-                .any(|term| normalized.contains(&format!(" {term} ")))
-        });
-        let (subject, topic, _) = matches.next()?;
-        matches.next().is_none().then_some((*subject, *topic))
+        let mut matches: Vec<_> = TERM_GROUPS
+            .iter()
+            .filter_map(|(subject, topic, terms)| {
+                let hits = terms
+                    .iter()
+                    .filter(|term| normalized.contains(&format!(" {term} ")))
+                    .count();
+                (hits > 0).then_some((*subject, *topic, hits))
+            })
+            .collect();
+        matches.sort_by_key(|(_, _, hits)| std::cmp::Reverse(*hits));
+        let &(subject, topic, hits) = matches.first()?;
+        match matches.get(1) {
+            None => Some((subject, Some(topic))),
+            Some((_, _, next_hits)) if hits >= next_hits + 2 => Some((subject, Some(topic))),
+            Some(_)
+                if matches
+                    .iter()
+                    .all(|(candidate, _, _)| *candidate == subject) =>
+            {
+                Some((subject, None))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -508,7 +898,7 @@ mod tests {
     }
 
     #[test]
-    fn extracts_a_question_from_a_pdf_text_layer() {
+    fn extracts_questions_in_visual_order_even_if_headings_are_painted_first() {
         use lopdf::{Document, Object, Stream, dictionary};
 
         let mut document = Document::with_version("1.5");
@@ -518,7 +908,12 @@ mod tests {
         });
         let contents_id = document.add_object(Stream::new(
             dictionary! {},
-            b"BT /F1 12 Tf 30 700 Td (Questao 01: Use o teorema de Pitagoras.) Tj ET".to_vec(),
+            b"BT /F1 12 Tf 1 0 0 1 30 700 Tm (Questao 01) Tj ET
+              BT /F1 12 Tf 1 0 0 1 30 500 Tm (Questao 02) Tj ET
+              BT /F1 12 Tf 1 0 0 1 30 680 Tm (Use o teorema de Pitagoras.) Tj ET
+              BT /F1 12 Tf 1 0 0 1 30 480 Tm (Identifique o nucleo do sujeito.) Tj ET
+              BT /F1 12 Tf 0 1 -1 0 15 690 Tm (Nota lateral) Tj ET"
+                .to_vec(),
         ));
         let page_id = document.add_object(dictionary! {
             "Type" => "Page", "Parent" => pages_id, "Contents" => contents_id,
@@ -538,8 +933,28 @@ mod tests {
         document.save_to(&mut bytes).unwrap();
         let (format, questions) = analyze(&bytes, "prova.pdf", &[]).unwrap();
         assert_eq!(format, "pdf");
+        assert_eq!(questions.len(), 2);
         assert_eq!(questions[0].topic.as_deref(), Some("Geometria plana"));
         assert_eq!(questions[0].page, 1);
+        assert_eq!(questions[0].statement, "Use o teorema de Pitagoras.");
+        assert_eq!(questions[1].statement, "Identifique o nucleo do sujeito.");
+        assert_eq!(questions[1].topic.as_deref(), Some("Gramática"));
+    }
+
+    #[test]
+    fn extracts_the_essay_and_ignores_repeated_headings_and_numeric_options() {
+        let text = "Questão 01\nA)\n10\nCalcule a área de um triângulo.\nQuestão 02\nIdentifique o núcleo do sujeito.\u{000c}Redação\nQuestão 02\nTexto de apoio.\u{000c}PROPOSTA DE REDAÇÃO\nRedija um texto sobre o tema.";
+        let (_, questions) = analyze(text.as_bytes(), "prova.txt", &[]).unwrap();
+        assert_eq!(
+            questions
+                .iter()
+                .map(|q| q.label.as_str())
+                .collect::<Vec<_>>(),
+            ["01", "02", "03"]
+        );
+        assert_eq!(questions[2].subject.as_deref(), Some("Redação"));
+        assert_eq!(questions[2].page, 3);
+        assert!(questions[2].statement.contains("Texto de apoio."));
     }
 
     #[test]

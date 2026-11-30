@@ -26,10 +26,12 @@ function validYear(year: string) {
   return Number.isInteger(number) && number >= 1900 && number <= 2200
 }
 
-export function UploadPapers({ path, phases, onAnalyzed }: {
+export function UploadPapers({ path, phases, onAnalyzed, onBusyChange, locked = false }: {
   path: string
   phases: string[]
   onAnalyzed: (report: PaperReport) => void
+  onBusyChange?: (busy: boolean) => void
+  locked?: boolean
 }) {
   const [queue, setQueue] = useState<PendingPaper[]>([])
   const [year, setYear] = useState('')
@@ -39,6 +41,7 @@ export function UploadPapers({ path, phases, onAnalyzed }: {
   const sequence = useRef(0)
   const analyzing = useRef(false)
   const busy = run !== undefined && run.finished < run.total
+  const unavailable = busy || locked
   const currentFile = queue.find(item => item.status === 'analyzing')?.file.name
   const pending = queue.filter(item => item.status === 'pending')
   const failed = queue.filter(item => item.status === 'error')
@@ -76,8 +79,9 @@ export function UploadPapers({ path, phases, onAnalyzed }: {
   }
 
   async function analyze(items: PendingPaper[]) {
-    if (analyzing.current || !canAnalyze(items)) return
+    if (locked || analyzing.current || !canAnalyze(items)) return
     analyzing.current = true
+    onBusyChange?.(true)
     let saved = 0
     setRun({ total: items.length, finished: 0, saved })
     for (const [index, item] of items.entries()) {
@@ -99,6 +103,7 @@ export function UploadPapers({ path, phases, onAnalyzed }: {
       setRun({ total: items.length, finished: index + 1, saved })
     }
     analyzing.current = false
+    onBusyChange?.(false)
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -120,7 +125,7 @@ export function UploadPapers({ path, phases, onAnalyzed }: {
     <form className="upload-form" noValidate onSubmit={submit}>
       <label className="upload-picker">
         <span id="paper-file-label">Arquivos das provas</span>
-        <input type="file" accept=".pdf,.txt,application/pdf,text/plain" multiple disabled={busy}
+        <input type="file" accept=".pdf,.txt,application/pdf,text/plain" multiple disabled={unavailable}
           aria-labelledby="paper-file-label" aria-describedby="paper-file-help" onChange={event => addFiles(event.currentTarget)} />
         <span className="upload-picker-box">
           <span className="panel-mark"><FileText size={20} aria-hidden="true" /></span>
@@ -133,7 +138,7 @@ export function UploadPapers({ path, phases, onAnalyzed }: {
       {errors.length > 0 && <ul className="upload-validation" role="alert">
         {errors.map((error, index) => <li key={index}>{error}</li>)}
       </ul>}
-      <fieldset className="upload-defaults" disabled={busy}>
+      <fieldset className="upload-defaults" disabled={unavailable}>
         <legend>Ano e fase do lote</legend>
         <div className="upload-fields">
           <label>Ano<input type="number" min={1900} max={2200} value={year}
@@ -152,7 +157,7 @@ export function UploadPapers({ path, phases, onAnalyzed }: {
             <small>{item.status === 'done' ? 'Analisado' : item.status === 'error' ? 'Erro na análise' :
               item.status === 'analyzing' ? 'Em andamento' : busy ? 'Na fila' : 'Aguardando envio'}</small>
             {item.error && <p className="error upload-error" role="alert">{item.error}</p>}
-            {!busy && item.status !== 'done' && <details>
+            {!unavailable && item.status !== 'done' && <details>
               <summary aria-label={'Editar ano e fase de ' + item.file.name}>Editar ano e fase</summary>
               <div className="upload-fields">
                 <label>Ano<input aria-label={'Ano de ' + item.file.name} type="number" min={1900} max={2200}
@@ -166,7 +171,7 @@ export function UploadPapers({ path, phases, onAnalyzed }: {
               </div>
             </details>}
           </div>
-          {!busy && item.status !== 'done' && <button className="icon-button" type="button" aria-label={'Remover ' + item.file.name}
+          {!unavailable && item.status !== 'done' && <button className="icon-button" type="button" aria-label={'Remover ' + item.file.name}
             onClick={() => setQueue(previous => previous.filter(entry => entry.id !== item.id))}>
             <X size={16} aria-hidden="true" />
           </button>}
@@ -180,9 +185,9 @@ export function UploadPapers({ path, phases, onAnalyzed }: {
         <progress aria-label="Progresso da análise" max={run.total} value={run.finished} />
       </div>}
       <div className="upload-submit">
-        {failed.length > 0 && !busy && <button type="button" className="button" disabled={!canAnalyze(failed)}
+        {failed.length > 0 && !busy && <button type="button" className="button" disabled={unavailable || !canAnalyze(failed)}
           onClick={() => void analyze(failed)}>Tentar novamente</button>}
-        <button type="submit" className="button primary" disabled={busy || !canAnalyze(pending)}>
+        <button type="submit" className="button primary" disabled={unavailable || !canAnalyze(pending)}>
           <Upload size={16} aria-hidden="true" />{busy ? 'Analisando…' : 'Enviar e analisar'}
         </button>
       </div>

@@ -16,7 +16,7 @@ use super::super::{
     },
     services::{
         archive_search::{OfficialSearch, recent_candidates},
-        paper_analysis::{analyze, summarize},
+        paper_analysis::{analyze, analyze_with_catalog, summarize, verified_catalog_entry},
     },
 };
 use crate::modules::vestibulares::models::{Exam, RecordedPaper};
@@ -154,7 +154,7 @@ pub async fn upload(
     Path(id): Path<i64>,
     mut fields: Multipart,
 ) -> Result<(StatusCode, Json<PaperReport>), ProjectError> {
-    project(&state, id)?;
+    let project = project(&state, id)?;
     let mut file = None;
     let mut year = None;
     let mut phase = None;
@@ -196,9 +196,11 @@ pub async fn upload(
         file.ok_or_else(|| ProjectError::bad("Selecione uma prova para enviar."))?;
     let (year, phase) = paper_metadata(year, phase)?;
     let origin = PaperOrigin::Uploaded;
+    let catalog = Arc::clone(&state.catalog);
     let paper = tokio::task::spawn_blocking(move || {
-        let (format, questions) = analyze(&bytes, &title, &[])?;
-        Ok::<_, String>(NewPaper {
+        let (format, questions) =
+            analyze_uploaded(&catalog, project.exam_slug.as_deref(), &bytes, &title)?;
+        Ok::<_, ProjectError>(NewPaper {
             origin,
             exam_slug: None,
             source_url: None,
@@ -211,9 +213,57 @@ pub async fn upload(
         })
     })
     .await
-    .map_err(|_| ProjectError::bad("Não foi possível analisar o arquivo."))?
-    .map_err(ProjectError::bad)?;
+    .map_err(|_| ProjectError::bad("Não foi possível analisar o arquivo."))??;
     save(&state, id, &paper)
+}
+
+fn analyze_uploaded(
+    catalog: &crate::modules::vestibulares::repositories::SqliteExamRepository,
+    exam_slug: Option<&str>,
+    bytes: &[u8],
+    title: &str,
+) -> Result<(String, Vec<QuestionAnalysis>), ProjectError> {
+    let verified = verified_catalog_entry(bytes);
+    let slug = verified.map(|(slug, _)| slug).or(exam_slug);
+    let references = slug
+        .map(|slug| catalog.papers(slug))
+        .transpose()?
+        .unwrap_or_default();
+    let matched =
+        verified.and_then(|(_, code)| references.iter().find(|paper| paper.summary.code == code));
+    analyze_with_catalog(bytes, title, &references, matched).map_err(ProjectError::bad)
+}
+
+pub async fn reanalyze_upload(
+    State(state): State<ProjectState>,
+    Path((id, paper_id)): Path<(i64, i64)>,
+) -> Result<Json<PaperReport>, ProjectError> {
+    let project = project(&state, id)?;
+    let (title, bytes, previous) = state
+        .projects
+        .uploaded_source(id, paper_id)?
+        .ok_or_else(|| ProjectError::missing("Arquivo enviado não encontrado neste projeto."))?;
+    let catalog = Arc::clone(&state.catalog);
+    let (_, questions) = tokio::task::spawn_blocking(move || {
+        analyze_uploaded(&catalog, project.exam_slug.as_deref(), &bytes, &title)
+    })
+    .await
+    .map_err(|_| ProjectError::bad("Não foi possível analisar o arquivo."))??;
+    if questions.is_empty() && previous != "[]" {
+        return Err(ProjectError::bad(
+            "Nenhuma questão foi encontrada na nova análise. A análise anterior foi preservada.",
+        ));
+    }
+    if !state
+        .projects
+        .update_uploaded_analysis(id, paper_id, &previous, &questions)?
+    {
+        return Err(ProjectError(
+            StatusCode::CONFLICT,
+            "O resultado foi alterado em outra análise. Tente novamente.".into(),
+        ));
+    }
+    report(&state, id, PaperOrigin::Uploaded)
 }
 
 #[derive(Deserialize)]

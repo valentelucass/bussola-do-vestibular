@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ArrowRight, Check, ChevronRight, ClipboardList, FileText, FolderOpen, FolderPlus, Upload } from 'lucide-react'
 import { Empty, External, Loading } from './Dialogs'
-import { sendJson, useRequest } from './api'
+import { request, sendJson, useRequest } from './api'
 import type { PaperReport, Project } from './api'
 import { UploadPapers } from './UploadPapers'
 
@@ -115,6 +115,9 @@ export function ProjectPapers({ projectId, origin, visible = true, onReport, onF
   const path = '/projects/' + projectId + '/' + origin
   const response = useRequest<PaperReport>(visible || onReport ? path : null)
   const [updated, setUpdated] = useState<PaperReport>()
+  const [uploading, setUploading] = useState(false)
+  const [reanalyzing, setReanalyzing] = useState<number>()
+  const [feedback, setFeedback] = useState<{ id: number; message: string; error: boolean }>()
   const report = updated ?? response.data
   const own = origin === 'uploads'
   useEffect(() => {
@@ -122,8 +125,23 @@ export function ProjectPapers({ projectId, origin, visible = true, onReport, onF
   }, [onReport, report])
   const reportId = useId()
 
+  async function reanalyze(id: number) {
+    if (uploading || reanalyzing !== undefined) return
+    setReanalyzing(id)
+    setFeedback(undefined)
+    try {
+      setUpdated(await request<PaperReport>(path + '/' + id + '/analysis', { method: 'POST' }))
+      setFeedback({ id, message: 'Análise atualizada.', error: false })
+    } catch (failure) {
+      setFeedback({ id, message: failure instanceof Error ? failure.message : 'A reanálise falhou.', error: true })
+    } finally {
+      setReanalyzing(undefined)
+    }
+  }
+
   return <section hidden={!visible} className={own ? 'project-paper-section project-view project-uploads' : 'project-paper-section'}>
-    {own && <UploadPapers path={path} phases={paperPhases} onAnalyzed={setUpdated} />}
+    {own && <UploadPapers path={path} phases={paperPhases} onAnalyzed={setUpdated}
+      onBusyChange={setUploading} locked={reanalyzing !== undefined} />}
     {visible && (report ? report.papers.length ? <section className="project-paper-results" aria-label={own ? 'Resultados das provas enviadas' : 'Resultados dos cadernos baixados'}>
       <section className="panel project-card" aria-labelledby={reportId + '-analysis'}>
         <h2 id={reportId + '-analysis'}>{own ? 'Análise das provas enviadas' : 'Análise dos cadernos baixados'}</h2>
@@ -151,8 +169,14 @@ export function ProjectPapers({ projectId, origin, visible = true, onReport, onF
               <p>{paper.year} · {paper.phase} · {paper.questions.length} {paper.questions.length === 1 ? 'questão' : 'questões'}</p>
               <div className="actions">
                 <a className="button" href={'/api/projects/' + projectId + '/papers/' + paper.id + '/file'}>Baixar original</a>
+                {own && <button type="button" className="button" disabled={uploading || reanalyzing !== undefined}
+                  aria-label={(reanalyzing === paper.id ? 'Reanalisando ' : 'Reanalisar ') + paper.title}
+                  onClick={() => void reanalyze(paper.id)}>{reanalyzing === paper.id ? 'Reanalisando…' : 'Reanalisar'}</button>}
                 {paper.source_url && <External url={paper.source_url}>Abrir na banca</External>}
               </div>
+              {reanalyzing === paper.id && <p role="status">Analisando o arquivo salvo…</p>}
+              {feedback?.id === paper.id && <p className={feedback.error ? 'error' : undefined}
+                role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
               {paper.questions.length ? <details>
                 <summary>Ver questões identificadas</summary>
                 {paper.questions.map(question => <div key={question.label} className="project-question">
