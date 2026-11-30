@@ -39,4 +39,12 @@ it('mostra análise e arquivos juntos quando o relatório chega e preserva o for
   expect(files.getByRole('link', { name: 'Baixar original' }).getAttribute('href')).toBe('/api/projects/7/papers/42/file')
   expect(screen.getByRole('spinbutton', { name: 'Ano' })).toBe(year)
   expect(year.value).toBe('2026')
+
+  const refresh = vi.fn(async () => Response.json({ ...report, classified: 0, topics: [] }))
+  vi.stubGlobal('fetch', refresh)
+  fireEvent.click(files.getByRole('button', { name: 'Reanalisar Caderno teste' }))
+  expect(await files.findByText('Análise atualizada.')).toBeTruthy()
+  expect(refresh).toHaveBeenCalledWith('/api/projects/7/uploads/42/analysis', { method: 'POST' })
+  expect(analysis.queryByText('Geometria plana')).toBeNull()
+  expect(files.getByRole('link', { name: 'Baixar original' })).toBeTruthy()
 })

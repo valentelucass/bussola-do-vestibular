@@ -31,9 +31,14 @@ export interface PaperReport {
       topic: string | null
     }[]
   }[]
+  phases: string[]
+  subjects: string[]
   total: number
   classified: number
-  topics: { subject: string; topic: string; count: number; subject_total: number; years: number[] }[]
+  topics: {
+    subject: string; topic: string; count: number; subject_total: number; years: number[]
+    trend: Trend; priority: Priority
+  }[]
 }
 
 export interface OfficialCandidate {

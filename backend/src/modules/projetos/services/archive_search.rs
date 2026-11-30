@@ -30,19 +30,30 @@ pub struct OfficialSearch {
 pub struct ArchiveSearch(reqwest::Client);
 
 pub fn recent_candidates(papers: Vec<OfficialCandidate>) -> Vec<OfficialCandidate> {
-    let catalogued: BTreeSet<_> = papers.iter().filter(|paper| paper.catalogued)
-        .filter_map(|paper| Some((paper.year?, paper.phase.clone()?))).collect();
+    let catalogued: BTreeSet<_> = papers
+        .iter()
+        .filter(|paper| paper.catalogued)
+        .filter_map(|paper| Some((paper.year?, paper.phase.clone()?)))
+        .collect();
     let mut editions = BTreeMap::<String, BTreeSet<i32>>::new();
-    papers.into_iter().filter(|paper| {
-        let (Some(year), Some(phase)) = (paper.year, &paper.phase) else { return false; };
-        if !paper.catalogued && catalogued.contains(&(year, phase.clone())) { return false; }
-        let years = editions.entry(phase.clone()).or_default();
-        if years.contains(&year) || years.len() < 4 {
-            years.insert(year);
-            return true;
-        }
-        false
-    }).take(16).collect()
+    papers
+        .into_iter()
+        .filter(|paper| {
+            let (Some(year), Some(phase)) = (paper.year, &paper.phase) else {
+                return false;
+            };
+            if !paper.catalogued && catalogued.contains(&(year, phase.clone())) {
+                return false;
+            }
+            let years = editions.entry(phase.clone()).or_default();
+            if years.contains(&year) || years.len() < 4 {
+                years.insert(year);
+                return true;
+            }
+            false
+        })
+        .take(16)
+        .collect()
 }
 
 impl ArchiveSearch {
@@ -301,9 +312,28 @@ fn order(
     evidence: &HashMap<String, &RecordedPaper>,
 ) -> Vec<OfficialCandidate> {
     let query = normalize(query);
-    let terms: BTreeSet<_> = query.split_whitespace().collect();
+    let mut requested_years = BTreeSet::new();
+    let terms: BTreeSet<_> = query
+        .split_whitespace()
+        .filter(|word| {
+            if let Ok(value) = word.parse::<i32>()
+                && (1900..=2200).contains(&value)
+            {
+                requested_years.insert(value);
+                return false;
+            }
+            true
+        })
+        .collect();
     let mut results: Vec<_> = papers
         .filter_map(|mut paper| {
+            if !requested_years.is_empty()
+                && paper
+                    .year
+                    .is_none_or(|year| !requested_years.contains(&year))
+            {
+                return None;
+            }
             let title = normalize(&format!(
                 "{} {} {}",
                 paper.title,
@@ -371,6 +401,7 @@ fn order(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::vestibulares::models::{PaperSummary, Question};
 
     #[test]
     fn approved_archive_extracts_exam_not_key_or_off_domain_links() {
@@ -404,19 +435,83 @@ mod tests {
     #[test]
     fn recent_editions_keep_multiple_days_and_exclude_extra_variants() {
         let make = |year, phase: &str, code: &str, catalogued| OfficialCandidate {
-            url: format!("https://exam.edu.br/{code}.pdf"), title: code.to_owned(),
-            year: Some(year), phase: Some(phase.to_owned()), catalogued, matching_questions: 0,
+            url: format!("https://exam.edu.br/{code}.pdf"),
+            title: code.to_owned(),
+            year: Some(year),
+            phase: Some(phase.to_owned()),
+            catalogued,
+            matching_questions: 0,
         };
         let papers = [
-            make(2027, "Objetiva", "v1", true), make(2027, "Objetiva", "v2", false),
-            make(2026, "Discursiva", "dia1", true), make(2026, "Discursiva", "dia2", true),
-            make(2026, "Objetiva", "2026", true), make(2025, "Objetiva", "2025", true),
-            make(2024, "Objetiva", "2024", true), make(2023, "Objetiva", "2023", true),
+            make(2027, "Objetiva", "v1", true),
+            make(2027, "Objetiva", "v2", false),
+            make(2026, "Discursiva", "dia1", true),
+            make(2026, "Discursiva", "dia2", true),
+            make(2026, "Objetiva", "2026", true),
+            make(2025, "Objetiva", "2025", true),
+            make(2024, "Objetiva", "2024", true),
+            make(2023, "Objetiva", "2023", true),
         ];
         let selected = recent_candidates(order(papers.into_iter(), "", &HashMap::new()));
         let titles: Vec<_> = selected.iter().map(|paper| paper.title.as_str()).collect();
         assert_eq!(titles.len(), 6);
         assert!(titles.contains(&"dia1") && titles.contains(&"dia2"));
         assert!(!titles.contains(&"v2") && !titles.contains(&"2023"));
+    }
+
+    #[test]
+    fn query_combines_edition_with_question_topics() {
+        let url = "https://exam.edu.br/prova.pdf".to_owned();
+        let candidate = OfficialCandidate {
+            url: url.clone(),
+            title: "Caderno oficial".to_owned(),
+            year: Some(2026),
+            phase: Some("Objetiva".to_owned()),
+            catalogued: true,
+            matching_questions: 0,
+        };
+        let record = RecordedPaper {
+            summary: PaperSummary {
+                code: "a".to_owned(),
+                year: 2026,
+                edition: "2026".to_owned(),
+                phase: "Objetiva".to_owned(),
+                title: "Caderno oficial".to_owned(),
+                source_url: url.clone(),
+                answer_url: None,
+                expected: 2,
+                question_count: 2,
+            },
+            questions: vec![
+                Question {
+                    number: 1,
+                    label: None,
+                    page: 1,
+                    subject: "Matemática".to_owned(),
+                    topic: Some("Geometria plana".to_owned()),
+                    statement: "Calcule a área com dados de 2025.".to_owned(),
+                    answer: None,
+                    answer_url: None,
+                },
+                Question {
+                    number: 2,
+                    label: None,
+                    page: 1,
+                    subject: "Biologia".to_owned(),
+                    topic: Some("Genética".to_owned()),
+                    statement: "Observe o genótipo.".to_owned(),
+                    answer: None,
+                    answer_url: None,
+                },
+            ],
+        };
+        let evidence = HashMap::from([(url, &record)]);
+        let found = order(
+            [candidate.clone()].into_iter(),
+            "2026 geometría plana",
+            &evidence,
+        );
+        assert_eq!(found[0].matching_questions, 1);
+        assert!(order([candidate].into_iter(), "2025 geometria plana", &evidence).is_empty());
     }
 }

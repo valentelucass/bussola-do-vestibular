@@ -30,7 +30,7 @@ const study: Study = {
 }
 
 const project: Project = { id: 7, name: 'Vestibulares 2027', exam_slug: null }
-const report: PaperReport = { papers: [], total: 0, classified: 0, topics: [] }
+const report: PaperReport = { papers: [], phases: [], subjects: [], total: 0, classified: 0, topics: [] }
 
 async function fixture(input: string, init?: RequestInit) {
   if (input === '/api/exams') return Response.json([exam])
@@ -86,6 +86,61 @@ async function chooseExam() {
 }
 
 describe('organização das telas de estudo', () => {
+  it('mantém o rodapé compartilhado depois do conteúdo ao navegar', async () => {
+    render(<App />)
+    const main = screen.getByRole('main')
+    const footer = screen.getByRole('contentinfo')
+    expect(main.nextElementSibling).toBe(footer)
+    expect(footer.textContent).toMatch(/© \d{4} Bússola do Vestibular\. Todos os direitos reservados\./)
+    expect(footer.textContent).toContain('Desenvolvido por Lucas (@valentelucass) e Tiago')
+
+    await chooseExam()
+    expect(screen.getByRole('contentinfo')).toBe(footer)
+  })
+
+  it('abre frequência, plano e questões dos arquivos enviados sem escolher uma banca', async () => {
+    const sent = {
+      papers: [{ id: 42, title: 'Prova de história', year: 2026, phase: 'Objetiva', format: 'pdf', source_url: null,
+        questions: [{ label: '01', page: 1, statement: 'Enunciado da prova enviada.', subject: 'História', topic: 'República Velha' }] }],
+      total: 1, classified: 1, phases: ['Objetiva'], subjects: ['História'],
+      topics: [{ subject: 'História', topic: 'República Velha', count: 1, subject_total: 1, years: [2026],
+        trend: 'insuficiente', priority: 'primeiro' }],
+    }
+    const fetch = vi.fn(async (input: string, init?: RequestInit) => {
+      if (input === '/api/projects/7/uploads' && init?.method === 'POST') return Response.json(sent)
+      if (input.startsWith('/api/projects/7/uploads?')) return Response.json(sent)
+      return fixture(input, init)
+    })
+    vi.stubGlobal('fetch', fetch)
+    render(<App />)
+    await openProject()
+    const menu = within(screen.getByRole('navigation'))
+    expect(menu.queryByRole('button', { name: 'Frequência dos envios' })).toBeNull()
+    fireEvent.click(menu.getByRole('button', { name: 'Provas enviadas' }))
+    const form = within(screen.getByRole('region', { name: 'Adicionar provas' }))
+    fireEvent.change(form.getByLabelText('Arquivos das provas'), {
+      target: { files: [new File(['Prova'], 'prova.pdf')] },
+    })
+    fireEvent.change(form.getByRole('spinbutton', { name: 'Ano' }), { target: { value: '2026' } })
+    fireEvent.change(form.getByRole('combobox', { name: 'Fase' }), { target: { value: 'Objetiva' } })
+    fireEvent.click(form.getByRole('button', { name: 'Enviar e analisar' }))
+    fireEvent.click(await within(screen.getByRole('main')).findByRole('button', { name: 'Ver frequência' }))
+    expect(screen.getByRole('heading', { name: 'Frequência das provas enviadas' })).toBeTruthy()
+    const header = within(screen.getByRole('banner'))
+    expect(header.queryByRole('combobox', { name: 'Vestibular' })).toBeNull()
+    fireEvent.change(header.getByRole('combobox', { name: 'Fase' }), { target: { value: 'Objetiva' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Ver questões de República Velha' }))
+    const modal = within(screen.getByRole('dialog', { name: 'República Velha' }))
+    expect(modal.getByText('Enunciado da prova enviada.')).toBeTruthy()
+    expect(modal.getByRole('link', { name: 'Baixar original' }).getAttribute('href')).toBe('/api/projects/7/papers/42/file')
+    fireEvent.click(modal.getByRole('button', { name: 'Fechar' }))
+    fireEvent.click(menu.getByRole('button', { name: 'Plano dos envios' }))
+    expect(screen.getByRole('heading', { name: 'Plano das provas enviadas' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Estude primeiro' })).toBeTruthy()
+    expect(fetch.mock.calls.map(([url]) => url)).toContain('/api/projects/7/uploads?phase=Objetiva')
+    expect(fetch.mock.calls.some(([url]) => url.includes('/study?') || url.includes('/official'))).toBe(false)
+  })
+
   it('mantém a barra lateral e omite as páginas sem acesso', async () => {
     render(<App />)
     const menu = within(screen.getByRole('navigation', { name: 'Navegação de estudo' }))
@@ -100,9 +155,40 @@ describe('organização das telas de estudo', () => {
     expect(menu.getAllByRole('button').map(button => button.getAttribute('aria-label')))
       .toEqual(['Projetos', 'Acervo oficial', 'Provas enviadas', 'Frequência', 'Plano de estudo', 'Provas oficiais'])
 
-    fireEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: exam.name }))
+    fireEvent.click(menu.getByRole('button', { name: 'Acervo oficial' }))
     expect(screen.getByRole('heading', { name: 'Escolha seu vestibular' })).toBeTruthy()
     expect(menu.getByRole('button', { name: 'Frequência' })).toBeTruthy()
+  })
+
+  it('troca o vestibular pelo seletor no cabeçalho e mantém a página de estudo aberta', async () => {
+    const nextExam: Exam = { ...exam, slug: 'mackenzie', name: 'Mackenzie', board: 'Mackenzie' }
+    const fetch = vi.fn(async (input: string, init?: RequestInit) => {
+      if (input === '/api/exams') return Response.json([exam, nextExam])
+      if (input === '/api/projects/7/exam') {
+        const { exam_slug } = JSON.parse(String(init?.body))
+        return Response.json({ ...project, exam_slug })
+      }
+      if (input.startsWith('/api/exams/mackenzie/study?')) return Response.json({
+        ...study, exam: nextExam, topics: [{ ...study.topics[0], name: 'Geometria espacial' }],
+      })
+      return fixture(input, init)
+    })
+    vi.stubGlobal('fetch', fetch)
+    render(<App />)
+    await chooseExam()
+    const menu = within(screen.getByRole('navigation'))
+    fireEvent.click(menu.getByRole('button', { name: 'Plano de estudo' }))
+    const header = within(screen.getByRole('banner'))
+    const select = header.getByRole<HTMLSelectElement>('combobox', { name: 'Vestibular' })
+    expect(select.value).toBe(exam.slug)
+    fireEvent.change(select, { target: { value: nextExam.slug } })
+    expect(await screen.findByText('Geometria espacial')).toBeTruthy()
+    expect(header.getByRole('heading', { name: 'Plano de estudo' })).toBeTruthy()
+    expect(select.value).toBe(nextExam.slug)
+    expect(screen.queryByRole('heading', { name: 'Escolha seu vestibular' })).toBeNull()
+    expect(fetch).toHaveBeenCalledWith('/api/projects/7/exam', expect.objectContaining({
+      body: JSON.stringify({ exam_slug: nextExam.slug }),
+    }))
   })
 
   it('mantém os títulos e os filtros de cada tela no cabeçalho', async () => {
@@ -138,7 +224,7 @@ describe('organização das telas de estudo', () => {
 
   it('pagina o ranking sem reiniciar a posição e volta à primeira página ao filtrar', async () => {
     const topics = Array.from({ length: 17 }, (_, index) => ({
-      ...study.topics[0], name: 'Conteúdo ' + (index + 1),
+      ...study.topics[0], name: 'Conteúdo ' + (index + 1), percentage: 100 - index,
     }))
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) =>
       input.includes('/exams/fuvest/study?') ? Response.json({ ...study, topics }) : fixture(input, init),
@@ -150,7 +236,7 @@ describe('organização das telas de estudo', () => {
     const prev = within(pager).getByRole<HTMLButtonElement>('button', { name: 'Anterior' })
     const next = within(pager).getByRole<HTMLButtonElement>('button', { name: 'Próxima' })
     expect(prev.disabled).toBe(true)
-    expect(screen.getAllByRole('row')).toHaveLength(16)
+    expect(screen.getAllByRole('row')).toHaveLength(17)
     expect(screen.queryByText('Conteúdo 16')).toBeNull()
 
     fireEvent.click(next)
@@ -158,7 +244,7 @@ describe('organização das telas de estudo', () => {
     expect(next.disabled).toBe(true)
     const firstRow = screen.getByRole('row', { name: /Conteúdo 16/ })
     expect(within(firstRow).getByText('16')).toBeTruthy()
-    expect(screen.getAllByRole('row')).toHaveLength(3)
+    expect(screen.getAllByRole('row')).toHaveLength(4)
 
     fireEvent.click(prev)
     expect(screen.getByText('Conteúdo 1')).toBeTruthy()
@@ -294,28 +380,27 @@ describe('organização das telas de estudo', () => {
     const menu = within(screen.getByRole('navigation'))
     fireEvent.click(menu.getByRole('button', { name: 'Provas enviadas' }))
 
-    const form = within(screen.getByRole('region', { name: 'Adicionar uma prova' }))
+    const form = within(screen.getByRole('region', { name: 'Adicionar provas' }))
     const send = form.getByRole<HTMLButtonElement>('button', { name: 'Enviar e analisar' })
     expect(send.disabled).toBe(true)
-    fireEvent.change(form.getByLabelText('Arquivo da prova'), {
+    fireEvent.change(form.getByLabelText('Arquivos das provas'), {
       target: { files: [new File(['1. Questão'], 'prova-piloto.txt', { type: 'text/plain' })] },
     })
     expect(form.getByText('prova-piloto.txt')).toBeTruthy()
     fireEvent.change(form.getByRole('spinbutton', { name: 'Ano' }), { target: { value: '2026' } })
     fireEvent.change(form.getByRole('combobox', { name: 'Fase' }), { target: { value: 'Objetiva' } })
     expect(send.disabled).toBe(false)
-    // O FileList simulado existe no evento, sem atualizar a validação nativa do jsdom.
-    const uploadForm = send.form!
-    fireEvent.submit(uploadForm)
+    fireEvent.click(send)
     expect(await form.findByRole('alert')).toHaveProperty('textContent', 'Tente enviar novamente.')
     expect(form.getByText('prova-piloto.txt')).toBeTruthy()
-    expect(send.disabled).toBe(false)
+    const retry = form.getByRole<HTMLButtonElement>('button', { name: 'Tentar novamente' })
+    expect(retry.disabled).toBe(false)
 
-    fireEvent.submit(uploadForm)
-    expect(await form.findByText('Prova adicionada. A análise está disponível.')).toBeTruthy()
+    fireEvent.click(retry)
+    expect(await form.findByText('1 prova analisada.')).toBeTruthy()
     expect(await screen.findByRole('heading', { name: 'Prova piloto' })).toBeTruthy()
-    expect(form.queryByText('prova-piloto.txt')).toBeNull()
-    expect(send.disabled).toBe(true)
+    expect(form.getByText('Analisado')).toBeTruthy()
+    expect(form.getByRole<HTMLButtonElement>('button', { name: 'Enviar e analisar' }).disabled).toBe(true)
     const requestBody = upload.mock.calls.find(([, init]) => init?.method === 'POST')?.[1]?.body
     expect(requestBody).toBeInstanceOf(FormData)
     if (requestBody instanceof FormData) {

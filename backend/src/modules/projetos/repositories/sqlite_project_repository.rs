@@ -3,7 +3,7 @@ use std::{path::Path, sync::Mutex, time::Duration};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
-use super::super::models::{NewPaper, PaperOrigin, Project, ProjectPaper};
+use super::super::models::{NewPaper, PaperOrigin, Project, ProjectPaper, QuestionAnalysis};
 
 pub struct SqliteProjectRepository(Mutex<Connection>);
 
@@ -118,6 +118,46 @@ impl SqliteProjectRepository {
             )
             .optional()
     }
+
+    pub fn uploaded_source(
+        &self,
+        project_id: i64,
+        paper_id: i64,
+    ) -> rusqlite::Result<Option<(String, Vec<u8>, String)>> {
+        self.0
+            .lock()
+            .expect("conexão SQLite")
+            .query_row(
+                "SELECT title, payload, questions_json FROM project_papers
+             WHERE project_id = ? AND id = ? AND origin = ?",
+                params![project_id, paper_id, PaperOrigin::Uploaded.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+    }
+
+    pub fn update_uploaded_analysis(
+        &self,
+        project_id: i64,
+        paper_id: i64,
+        previous: &str,
+        questions: &[QuestionAnalysis],
+    ) -> rusqlite::Result<bool> {
+        let questions = serde_json::to_string(questions)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        let changed = self.0.lock().expect("conexão SQLite").execute(
+            "UPDATE project_papers SET questions_json = ?
+             WHERE project_id = ? AND id = ? AND origin = ? AND questions_json = ?",
+            params![
+                questions,
+                project_id,
+                paper_id,
+                PaperOrigin::Uploaded.as_str(),
+                previous
+            ],
+        )?;
+        Ok(changed != 0)
+    }
 }
 
 fn read_project(row: &Row<'_>) -> rusqlite::Result<Project> {
@@ -174,6 +214,55 @@ mod tests {
         let uploaded = repo.papers(project.id, PaperOrigin::Uploaded).unwrap();
         assert_eq!(uploaded.len(), 1);
         assert!(uploaded[0].source_url.is_none());
+        let uploaded_id = uploaded[0].id;
+        let (_, original, previous) = repo
+            .uploaded_source(project.id, uploaded_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(original, paper.bytes);
+        assert!(
+            repo.uploaded_source(other.id, uploaded_id)
+                .unwrap()
+                .is_none()
+        );
+        let official_id = repo.papers(project.id, PaperOrigin::Official).unwrap()[0].id;
+        assert!(
+            repo.uploaded_source(project.id, official_id)
+                .unwrap()
+                .is_none()
+        );
+        let revised = [QuestionAnalysis {
+            label: "01".into(),
+            page: 1,
+            statement: "Enunciado recuperado".into(),
+            subject: Some("Matemática".into()),
+            topic: None,
+        }];
+        assert!(
+            !repo
+                .update_uploaded_analysis(other.id, uploaded_id, &previous, &revised)
+                .unwrap()
+        );
+        assert!(
+            !repo
+                .update_uploaded_analysis(project.id, official_id, &previous, &revised)
+                .unwrap()
+        );
+        assert!(
+            repo.update_uploaded_analysis(project.id, uploaded_id, &previous, &revised)
+                .unwrap()
+        );
+        assert!(
+            !repo
+                .update_uploaded_analysis(project.id, uploaded_id, &previous, &revised)
+                .unwrap()
+        );
+        assert_eq!(
+            repo.papers(project.id, PaperOrigin::Uploaded).unwrap()[0]
+                .questions
+                .len(),
+            1
+        );
         assert_eq!(
             repo.papers(project.id, PaperOrigin::Official)
                 .unwrap()

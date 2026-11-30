@@ -10,10 +10,13 @@ use serde::{Deserialize, Serialize};
 
 use super::super::{
     ProjectState,
-    models::{ExamSelection, NewPaper, NewProject, OfficialCandidate, PaperOrigin, PaperReport, Project},
+    models::{
+        ExamSelection, NewPaper, NewProject, OfficialCandidate, PaperFilters, PaperOrigin,
+        PaperReport, Project, QuestionAnalysis,
+    },
     services::{
         archive_search::{OfficialSearch, recent_candidates},
-        paper_analysis::{analyze, summarize},
+        paper_analysis::{analyze, analyze_with_catalog, summarize, verified_catalog_entry},
     },
 };
 use crate::modules::vestibulares::models::{Exam, RecordedPaper};
@@ -109,15 +112,22 @@ fn report(
     id: i64,
     origin: PaperOrigin,
 ) -> Result<Json<PaperReport>, ProjectError> {
-    Ok(Json(summarize(state.projects.papers(id, origin)?)))
+    Ok(Json(summarize(
+        state.projects.papers(id, origin)?,
+        &PaperFilters::default(),
+    )))
 }
 
 pub async fn uploads(
     State(state): State<ProjectState>,
     Path(id): Path<i64>,
+    Query(filters): Query<PaperFilters>,
 ) -> Result<Json<PaperReport>, ProjectError> {
     project(&state, id)?;
-    report(&state, id, PaperOrigin::Uploaded)
+    Ok(Json(summarize(
+        state.projects.papers(id, PaperOrigin::Uploaded)?,
+        &filters,
+    )))
 }
 
 pub async fn official_papers(
@@ -144,7 +154,7 @@ pub async fn upload(
     Path(id): Path<i64>,
     mut fields: Multipart,
 ) -> Result<(StatusCode, Json<PaperReport>), ProjectError> {
-    project(&state, id)?;
+    let project = project(&state, id)?;
     let mut file = None;
     let mut year = None;
     let mut phase = None;
@@ -186,9 +196,11 @@ pub async fn upload(
         file.ok_or_else(|| ProjectError::bad("Selecione uma prova para enviar."))?;
     let (year, phase) = paper_metadata(year, phase)?;
     let origin = PaperOrigin::Uploaded;
+    let catalog = Arc::clone(&state.catalog);
     let paper = tokio::task::spawn_blocking(move || {
-        let (format, questions) = analyze(&bytes, &title, &[])?;
-        Ok::<_, String>(NewPaper {
+        let (format, questions) =
+            analyze_uploaded(&catalog, project.exam_slug.as_deref(), &bytes, &title)?;
+        Ok::<_, ProjectError>(NewPaper {
             origin,
             exam_slug: None,
             source_url: None,
@@ -201,9 +213,57 @@ pub async fn upload(
         })
     })
     .await
-    .map_err(|_| ProjectError::bad("Não foi possível analisar o arquivo."))?
-    .map_err(ProjectError::bad)?;
+    .map_err(|_| ProjectError::bad("Não foi possível analisar o arquivo."))??;
     save(&state, id, &paper)
+}
+
+fn analyze_uploaded(
+    catalog: &crate::modules::vestibulares::repositories::SqliteExamRepository,
+    exam_slug: Option<&str>,
+    bytes: &[u8],
+    title: &str,
+) -> Result<(String, Vec<QuestionAnalysis>), ProjectError> {
+    let verified = verified_catalog_entry(bytes);
+    let slug = verified.map(|(slug, _)| slug).or(exam_slug);
+    let references = slug
+        .map(|slug| catalog.papers(slug))
+        .transpose()?
+        .unwrap_or_default();
+    let matched =
+        verified.and_then(|(_, code)| references.iter().find(|paper| paper.summary.code == code));
+    analyze_with_catalog(bytes, title, &references, matched).map_err(ProjectError::bad)
+}
+
+pub async fn reanalyze_upload(
+    State(state): State<ProjectState>,
+    Path((id, paper_id)): Path<(i64, i64)>,
+) -> Result<Json<PaperReport>, ProjectError> {
+    let project = project(&state, id)?;
+    let (title, bytes, previous) = state
+        .projects
+        .uploaded_source(id, paper_id)?
+        .ok_or_else(|| ProjectError::missing("Arquivo enviado não encontrado neste projeto."))?;
+    let catalog = Arc::clone(&state.catalog);
+    let (_, questions) = tokio::task::spawn_blocking(move || {
+        analyze_uploaded(&catalog, project.exam_slug.as_deref(), &bytes, &title)
+    })
+    .await
+    .map_err(|_| ProjectError::bad("Não foi possível analisar o arquivo."))??;
+    if questions.is_empty() && previous != "[]" {
+        return Err(ProjectError::bad(
+            "Nenhuma questão foi encontrada na nova análise. A análise anterior foi preservada.",
+        ));
+    }
+    if !state
+        .projects
+        .update_uploaded_analysis(id, paper_id, &previous, &questions)?
+    {
+        return Err(ProjectError(
+            StatusCode::CONFLICT,
+            "O resultado foi alterado em outra análise. Tente novamente.".into(),
+        ));
+    }
+    report(&state, id, PaperOrigin::Uploaded)
 }
 
 #[derive(Deserialize)]
@@ -254,13 +314,25 @@ pub async fn pull(
         candidate.year.or(input.year),
         candidate.phase.clone().or(input.phase),
     )?;
-    let paper = download_and_analyze(&state, exam.slug, Arc::new(references), candidate, year, phase).await?;
+    let paper = download_and_analyze(
+        &state,
+        exam.slug,
+        Arc::new(references),
+        candidate,
+        year,
+        phase,
+    )
+    .await?;
     save(&state, id, &paper)
 }
 
 async fn download_and_analyze(
-    state: &ProjectState, slug: String, references: Arc<Vec<RecordedPaper>>,
-    candidate: OfficialCandidate, year: i32, phase: String,
+    state: &ProjectState,
+    slug: String,
+    references: Arc<Vec<RecordedPaper>>,
+    candidate: OfficialCandidate,
+    year: i32,
+    phase: String,
 ) -> Result<NewPaper, ProjectError> {
     let bytes = state
         .archives
@@ -269,8 +341,29 @@ async fn download_and_analyze(
         .map_err(|message| ProjectError(StatusCode::BAD_GATEWAY, message))?;
     let title = candidate.title.chars().take(160).collect::<String>();
     let origin = PaperOrigin::Official;
-    let paper = tokio::task::spawn_blocking(move || {
-        let (format, questions) = analyze(&bytes, "prova.pdf", &references)?;
+    tokio::task::spawn_blocking(move || {
+        let (format, extracted) = analyze(&bytes, "prova.pdf", &references)?;
+        let questions = references
+            .iter()
+            .find(|paper| {
+                paper.summary.source_url.split('#').next() == Some(candidate.url.as_str())
+            })
+            .map_or(extracted, |paper| {
+                paper
+                    .questions
+                    .iter()
+                    .map(|question| QuestionAnalysis {
+                        label: question
+                            .label
+                            .clone()
+                            .unwrap_or_else(|| format!("{:02}", question.number)),
+                        page: question.page,
+                        statement: question.statement.clone(),
+                        subject: Some(question.subject.clone()),
+                        topic: question.topic.clone(),
+                    })
+                    .collect()
+            });
         Ok::<_, String>(NewPaper {
             origin,
             exam_slug: Some(slug),
@@ -296,17 +389,23 @@ pub struct RecentPull {
 }
 
 pub async fn pull_recent(
-    State(state): State<ProjectState>, Path(id): Path<i64>, Json(input): Json<ExamSelection>,
+    State(state): State<ProjectState>,
+    Path(id): Path<i64>,
+    Json(input): Json<ExamSelection>,
 ) -> Result<Json<RecentPull>, ProjectError> {
     let project = project(&state, id)?;
     let (exam, references) = official_catalog(&state, &project)?;
     if exam.slug != input.exam_slug {
-        return Err(ProjectError::bad("A banca ativa mudou. Selecione a banca novamente."));
+        return Err(ProjectError::bad(
+            "A banca ativa mudou. Selecione a banca novamente.",
+        ));
     }
     let search = state.archives.find(&exam, &references, "").await;
     let candidates = recent_candidates(search.results);
     if candidates.is_empty() {
-        return Err(ProjectError::missing("Não há cadernos com ano e fase identificados para esta banca."));
+        return Err(ProjectError::missing(
+            "Não há cadernos com ano e fase identificados para esta banca.",
+        ));
     }
     let references = Arc::new(references);
     let mut result = RecentPull::default();
@@ -319,7 +418,10 @@ pub async fn pull_recent(
             let (year, phase) = paper_metadata(candidate.year, candidate.phase.clone())?;
             tasks.spawn(async move {
                 let title = candidate.title.clone();
-                (title, download_and_analyze(&state, slug, references, candidate, year, phase).await)
+                (
+                    title,
+                    download_and_analyze(&state, slug, references, candidate, year, phase).await,
+                )
             });
         }
         while let Some(completed) = tasks.join_next().await {
@@ -327,7 +429,9 @@ pub async fn pull_recent(
                 Ok((_, Ok(paper))) if state.projects.add_paper(id, &paper)? => result.added += 1,
                 Ok((_, Ok(_))) => result.duplicated += 1,
                 Ok((title, Err(error))) => result.failed.push(format!("{title} — {}", error.1)),
-                Err(_) => result.failed.push("Um caderno não pôde ser analisado.".to_owned()),
+                Err(_) => result
+                    .failed
+                    .push("Um caderno não pôde ser analisado.".to_owned()),
             }
         }
     }

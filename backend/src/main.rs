@@ -38,6 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for exam in &catalog {
         repo.import(exam, true)?;
     }
+    repo.revise_catalog_topics()?;
 
     let frontend = std::env::var_os("BUSSOLA_FRONTEND")
         .map(PathBuf::from)

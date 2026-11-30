@@ -44,11 +44,18 @@ pub fn routes(
                 .layer(DefaultBodyLimit::max(MAX_PAPER_BYTES + 32 * 1024)),
         )
         .route(
+            "/projects/{id}/uploads/{paper_id}/analysis",
+            post(project_controller::reanalyze_upload),
+        )
+        .route(
             "/projects/{id}/official",
             get(project_controller::official_papers).post(project_controller::pull),
         )
         .route("/projects/{id}/sources", get(project_controller::search))
-        .route("/projects/{id}/official/recent", post(project_controller::pull_recent))
+        .route(
+            "/projects/{id}/official/recent",
+            post(project_controller::pull_recent),
+        )
         .route(
             "/projects/{id}/papers/{paper_id}/file",
             get(project_controller::download),

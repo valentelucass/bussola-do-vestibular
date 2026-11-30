@@ -1,9 +1,10 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ArrowRight, Check, ChevronRight, ClipboardList, FileText, FolderOpen, FolderPlus, Upload } from 'lucide-react'
 import { Empty, External, Loading } from './Dialogs'
 import { request, sendJson, useRequest } from './api'
 import type { PaperReport, Project } from './api'
+import { UploadPapers } from './UploadPapers'
 
 export function Projects({ onOpen }: { onOpen: (project: Project) => void }) {
   const projects = useRequest<Project[]>('/projects')
@@ -105,107 +106,58 @@ export function ProjectHome({ onOfficial, onUpload }: {
 }
 
 export const paperPhases = ['Objetiva', 'Discursiva', 'Fase única']
-const maxPaperBytes = 12 * 1024 * 1024
 const frequency = new Intl.NumberFormat('pt-BR', { style: 'percent', maximumFractionDigits: 1 })
 
-export function ProjectPapers({ projectId, origin }: {
-  projectId: number; origin: 'uploads' | 'official'
+export function ProjectPapers({ projectId, origin, visible = true, onReport, onFrequency, onPlan }: {
+  projectId: number; origin: 'uploads' | 'official'; visible?: boolean
+  onReport?: (report: PaperReport) => void; onFrequency?: () => void; onPlan?: () => void
 }) {
   const path = '/projects/' + projectId + '/' + origin
-  const response = useRequest<PaperReport>(path)
-  const fileInput = useRef<HTMLInputElement>(null)
+  const response = useRequest<PaperReport>(visible || onReport ? path : null)
   const [updated, setUpdated] = useState<PaperReport>()
-  const [file, setFile] = useState<File>()
-  const [year, setYear] = useState('')
-  const [phase, setPhase] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [uploaded, setUploaded] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [reanalyzing, setReanalyzing] = useState<number>()
+  const [feedback, setFeedback] = useState<{ id: number; message: string; error: boolean }>()
   const report = updated ?? response.data
   const own = origin === 'uploads'
+  useEffect(() => {
+    if (report) onReport?.(report)
+  }, [onReport, report])
   const reportId = useId()
 
-  function selectFile(input: HTMLInputElement) {
-    const next = input.files?.[0]
-    setUploaded(false)
-    if (next && next.size > maxPaperBytes) {
-      input.value = ''
-      setFile(undefined)
-      setError('Selecione um arquivo de até 12 MB.')
-      return
-    }
-    setError('')
-    setFile(next)
-  }
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!file || !year || !phase || busy) return
-    setError('')
-    setUploaded(false)
-    const form = new FormData(event.currentTarget)
-    setBusy(true)
+  async function reanalyze(id: number) {
+    if (uploading || reanalyzing !== undefined) return
+    setReanalyzing(id)
+    setFeedback(undefined)
     try {
-      setUpdated(await request<PaperReport>(path, { method: 'POST', body: form }))
-      setFile(undefined)
-      if (fileInput.current) fileInput.current.value = ''
-      setUploaded(true)
+      setUpdated(await request<PaperReport>(path + '/' + id + '/analysis', { method: 'POST' }))
+      setFeedback({ id, message: 'Análise atualizada.', error: false })
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Falha ao analisar a prova.')
+      setFeedback({ id, message: failure instanceof Error ? failure.message : 'A reanálise falhou.', error: true })
     } finally {
-      setBusy(false)
+      setReanalyzing(undefined)
     }
   }
 
-  return <section className={own ? 'project-paper-section project-view project-uploads' : 'project-paper-section'}>
-    {own && <section className="panel project-card upload-panel" aria-labelledby="upload-title">
-      <header className="project-card-heading">
-        <span className="panel-mark"><Upload size={20} aria-hidden="true" /></span>
-        <h2 id="upload-title">Adicionar uma prova</h2>
-      </header>
-      <form className="upload-form" onSubmit={submit} aria-busy={busy}>
-        <label className="upload-picker">
-          <span id="paper-file-label">Arquivo da prova</span>
-          <input ref={fileInput} type="file" name="file" accept=".pdf,.txt,application/pdf,text/plain"
-            aria-labelledby="paper-file-label" aria-describedby={file ? 'paper-file-help paper-file-name' : 'paper-file-help'}
-            required disabled={busy} onChange={event => selectFile(event.currentTarget)} />
-          <span className="upload-picker-box">
-            <span className="panel-mark"><FileText size={20} aria-hidden="true" /></span>
-            <span className="upload-picker-copy">
-              {file && <strong id="paper-file-name">{file.name}</strong>}
-              <strong className="upload-picker-action">{file ? 'Trocar arquivo' : 'Escolher arquivo'}</strong>
-              <small id="paper-file-help">PDF com texto selecionável ou TXT, até 12 MB</small>
-            </span>
-          </span>
-        </label>
-        <div className="upload-fields">
-          <label>Ano<input type="number" name="year" min={1900} max={2200} required value={year}
-            placeholder="Ex. 2026" disabled={busy} onChange={event => setYear(event.target.value)} /></label>
-          <label>Fase<select name="phase" required value={phase} disabled={busy} onChange={event => setPhase(event.target.value)}>
-            <option value="">Escolha a fase</option>
-            {paperPhases.map(item => <option key={item}>{item}</option>)}
-          </select></label>
-        </div>
-        {error && <p className="error upload-error" role="alert">{error}</p>}
-        <div className="upload-submit">
-          <button type="submit" className="button primary" disabled={!file || !year || !phase || busy}>
-            <Upload size={16} aria-hidden="true" />{busy ? 'Analisando…' : 'Enviar e analisar'}
-          </button>
-        </div>
-      </form>
-      {uploaded && <p className="upload-success" role="status"><Check size={17} aria-hidden="true" />Prova adicionada. A análise está disponível.</p>}
-    </section>}
-    {report ? report.papers.length ? <section className="project-paper-results" aria-label={own ? 'Resultados das provas enviadas' : 'Resultados dos cadernos baixados'}>
+  return <section hidden={!visible} className={own ? 'project-paper-section project-view project-uploads' : 'project-paper-section'}>
+    {own && <UploadPapers path={path} phases={paperPhases} onAnalyzed={setUpdated}
+      onBusyChange={setUploading} locked={reanalyzing !== undefined} />}
+    {visible && (report ? report.papers.length ? <section className="project-paper-results" aria-label={own ? 'Resultados das provas enviadas' : 'Resultados dos cadernos baixados'}>
       <section className="panel project-card" aria-labelledby={reportId + '-analysis'}>
         <h2 id={reportId + '-analysis'}>{own ? 'Análise das provas enviadas' : 'Análise dos cadernos baixados'}</h2>
-        <p>{report.papers.length} {report.papers.length === 1 ? 'caderno' : 'cadernos'} · {report.total} questões identificadas · {report.classified} classificadas</p>
-        {report.classified < report.total && <p>{report.total - report.classified} questões ficaram sem classificação segura.</p>}
+        <p>{report.papers.length} {report.papers.length === 1 ? 'caderno' : 'cadernos'} · {report.total} {report.total === 1 ? 'questão identificada' : 'questões identificadas'} · {report.classified} {report.classified === 1 ? 'classificada' : 'classificadas'}</p>
+        {report.classified < report.total && <p>{report.total - report.classified === 1 ? '1 questão ficou' :
+          (report.total - report.classified) + ' questões ficaram'} sem classificação segura.</p>}
         {report.topics.length > 0 && <ol className="project-topics">{report.topics.map(item =>
           <li key={item.subject + ':' + item.topic}>
             <span><strong>{item.topic}</strong><small>{item.subject}</small></span>
             <span>{frequency.format(item.count / item.subject_total)} <small>{item.count} de {item.subject_total}</small></span>
           </li>,
         )}</ol>}
+        {own && report.total > 0 && <div className="actions upload-study-actions">
+          {onFrequency && <button type="button" className="button primary" onClick={onFrequency}>Ver frequência</button>}
+          {onPlan && <button type="button" className="button" onClick={onPlan}>Abrir plano de estudo</button>}
+        </div>}
       </section>
       <section className="panel project-card" aria-labelledby={reportId + '-files'}>
         <h2 id={reportId + '-files'}>{own ? 'Arquivos enviados' : 'Cadernos guardados no projeto'}</h2>
@@ -214,11 +166,17 @@ export function ProjectPapers({ projectId, origin }: {
             <FileText className="project-icon" size={22} aria-hidden="true" />
             <div>
               <h3>{paper.title}</h3>
-              <p>{paper.year} · {paper.phase} · {paper.questions.length} questões</p>
+              <p>{paper.year} · {paper.phase} · {paper.questions.length} {paper.questions.length === 1 ? 'questão' : 'questões'}</p>
               <div className="actions">
                 <a className="button" href={'/api/projects/' + projectId + '/papers/' + paper.id + '/file'}>Baixar original</a>
+                {own && <button type="button" className="button" disabled={uploading || reanalyzing !== undefined}
+                  aria-label={(reanalyzing === paper.id ? 'Reanalisando ' : 'Reanalisar ') + paper.title}
+                  onClick={() => void reanalyze(paper.id)}>{reanalyzing === paper.id ? 'Reanalisando…' : 'Reanalisar'}</button>}
                 {paper.source_url && <External url={paper.source_url}>Abrir na banca</External>}
               </div>
+              {reanalyzing === paper.id && <p role="status">Analisando o arquivo salvo…</p>}
+              {feedback?.id === paper.id && <p className={feedback.error ? 'error' : undefined}
+                role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
               {paper.questions.length ? <details>
                 <summary>Ver questões identificadas</summary>
                 {paper.questions.map(question => <div key={question.label} className="project-question">
@@ -240,6 +198,6 @@ export function ProjectPapers({ projectId, origin }: {
         <p>Não foi possível carregar as provas enviadas.</p>
         <button type="button" className="button" onClick={response.retry}>Tentar novamente</button>
       </> : <p>Carregando provas enviadas…</p>}</Empty>
-        : <Loading error={response.error} retry={response.retry} />}
+        : <Loading error={response.error} retry={response.retry} />)}
   </section>
 }

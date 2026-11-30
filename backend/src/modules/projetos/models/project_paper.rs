@@ -54,11 +54,21 @@ pub struct TopicSummary {
     pub count: usize,
     pub subject_total: usize,
     pub years: Vec<i32>,
+    pub trend: &'static str,
+    pub priority: &'static str,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct PaperFilters {
+    pub phase: Option<String>,
+    pub subject: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct PaperReport {
     pub papers: Vec<ProjectPaper>,
+    pub phases: Vec<String>,
+    pub subjects: Vec<String>,
     pub total: usize,
     pub classified: usize,
     pub topics: Vec<TopicSummary>,
